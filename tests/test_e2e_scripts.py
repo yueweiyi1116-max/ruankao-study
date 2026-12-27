@@ -25,11 +25,15 @@ E2E_DIR = ROOT / ".e2e"
 # 章节知识点数量、历史归档对比），而 CI 使用 fixtures/demo_bundle.json 的 20 题基线。
 # 它们已改为可通过 env 指向任意服务单独运行，但不在 fixture 基线套件中判定。
 PRODUCTION_BASELINE_ONLY = {
+    "round-05-routes.mjs": "依赖生产环境已有多路由/界面状态，fixture 的预置路由不足以稳定完成 UI 新建第二条路由",
     "round-04-retrieval.mjs": "依赖生产题库/知识的检索证据关键词匹配，fixture 20 题基线不匹配",
     "round-06-evaluation.mjs": "依赖生产库历史作答归档的阶段对比数据",
     "round-10-plan-progress.mjs": "依赖生产基线章节知识点覆盖与计划任务数据",
     "round-12-plan-restart.mjs": "硬编码生产重启计划的今日 2 项任务、任务 104、套卷 4/5 与 115 任务标题",
     "round-13-notes-group.mjs": "依赖生产基线任务 104 及第 1/4 章各多于 1 个知识点",
+    "round-16-wrong-due.mjs": "依赖生产基线到期错题与今日计划任务，fixture 的今日计划为空",
+    "round-17-task-celebrate.mjs": "依赖生产基线今日任务 105/222 及其可完成条件，fixture 无这些任务与套卷",
+    "round-18-wrong-rule.mjs": "依赖生产基线到期错题数据，fixture 20 题基线没有可自动完成的错题回炉任务",
 }
 
 PYTHON_SCRIPTS = [

@@ -386,7 +386,7 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
   python -m pytest -q
   ```
 
-  每个用例使用独立临时数据库（由内置基线计划 + `fixtures/demo_bundle.json` 构建）、空源目录和随机端口启动被测服务，不依赖 8765 开发服务，也不会触碰生产 `data/study.db`。本地实测：`23 passed, 5 skipped in 128.06s`（Python 11 个 + 浏览器 MJS 12 个通过；5 个生产基线专属脚本 `round-04`、`round-06`、`round-10`、`round-12`、`round-13` 因断言依赖完整私人题库/历史数据而在 fixture 模式下显式 skip，可使用 `STUDY_BASE_URL` 指向对应服务手动运行）。
+  每个用例使用独立临时数据库（由内置基线计划 + `fixtures/demo_bundle.json` 构建）、空源目录和随机端口启动被测服务，不依赖 8765 开发服务，也不会触碰生产 `data/study.db`。本地实测：`19 passed, 9 skipped in 97.83s`（Python 11 个 + 浏览器 MJS 8 个通过；9 个生产基线专属脚本 `round-04`、`round-05`、`round-06`、`round-10`、`round-12`、`round-13`、`round-16`、`round-17`、`round-18` 因断言依赖生产题库/历史归档/多路由/今日任务与到期错题等数据而在 fixture 模式下显式 skip，可使用 `STUDY_BASE_URL` 指向对应服务手动运行）。
 
   GitHub Actions 工作流 `.github/workflows/ci.yml` 在 `windows-latest` 上使用 Python 3.12、Node 22 与系统自带 Edge 执行同一命令；首次 push 后可在仓库 Actions 页面查看远端运行结果。CI 只读取仓库内 fixtures，不需要真实 API Key。
 
@@ -419,7 +419,7 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 - 错题批量移出后端测试 `.e2e/test-wrong-bulk-remove.py` 通过（临时数据库，19 项断言）：只移出指定会话中答对且仍在错题本内的题，答错题与普通题不受影响，作答记录保留，重复调用幂等，缺失或不存在会话的参数校验正确。
 - 任务完成庆祝与错题批量移出浏览器测试 `.e2e/round-17-task-celebrate.mjs` 通过：临时今日任务勾选完成后出现全完成横幅与庆祝提示；本次错题测试中 2 道答对题可一键全部移出，确认框可取消，确认后批量区变为完成态、单题框同步更新、错题计数恢复，测试后清理临时任务、会话与合成错题。截图见 `docs/ui-today-complete.png`、`docs/ui-wrong-bulk-remove.png`、`docs/ui-wrong-bulk-done.png`。
 - 错题回炉自动判定测试 `.e2e/test-wrong-rule.py` 通过（临时数据库，21 项断言）：`wrong` 规则未清空到期题时不勾选且拒绝手动勾选；标记已掌握后自动勾选、入口题数变为 0；重置错题后自动恢复未完成；移出错题本后自动完成；重新加入并到期后恢复未完成；未来日期任务不提前完成；未提供 rule 的“错题回炉/到期”复习任务自动推断为 `wrong`。当前自动化计划 `2026-12-28.json` 中任务 #222 已由手动确认迁移为 `wrong`，并在到期错题清零后自动完成。
-- 工程收口（本轮验证）：`backend/services.py` 拆分为 `backend/services/` 分域包并统一事务边界；新增 `fixtures/demo_bundle.json`、`fixtures/README.md` 与 `run.py --fixtures/--no-import`、`ingest_cli.py --fixtures`；前端流式回答改为节流 + 冻结块/尾块增量渲染（思考过程和滚动行为不变）；`.e2e` 脚本去掉本机绝对路径，实际通过的 23 个脚本已全部纳入 `pytest` 与 GitHub Actions；`LICENSE` 为 MIT。
+- 工程收口（本轮验证）：`backend/services.py` 拆分为 `backend/services/` 分域包并统一事务边界；新增 `fixtures/demo_bundle.json`、`fixtures/README.md` 与 `run.py --fixtures/--no-import`、`ingest_cli.py --fixtures`；前端流式回答改为节流 + 冻结块/尾块增量渲染（思考过程和滚动行为不变）；`.e2e` 的 28 个脚本全部收口到 `pytest` 与 GitHub Actions，其中 19 个在隔离 fixture 基线下通过，9 个生产基线专属脚本显式 skip；`LICENSE` 为 MIT。
 
 常用验证命令：
 
