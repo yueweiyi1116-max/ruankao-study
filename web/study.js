@@ -1170,7 +1170,7 @@ async function handleAction(action, el) {
       const qid = Number(el.dataset.qid);
       const res = await api('/api/sessions', { method: 'POST', body: { mode: 'custom', question_ids: [qid], title: '单题练习' } });
       closeModal(true);
-      navigate(`/session/${res.id}`);
+      navigate(`/session/${res.id}${action === 'wrong-practice' ? '?from=wrong' : ''}`);
       break;
     }
     case 'reset-q-filters': {

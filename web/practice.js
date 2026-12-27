@@ -594,7 +594,8 @@ function refreshWrongDecisionBox(sid, qid) {
   if (box) box.outerHTML = wrongDecisionBoxHtml(sid, qid);
 }
 function renderSessionResult(data, options = {}) {
-  setHeader('答题结果', data.title, `<a class="btn soft sm" href="#/papers">返回套卷</a><a class="btn soft sm" href="#/history">答题记录</a>`);
+  const fromWrong = state.sessionFrom === 'wrong' || data.mode === 'review' || data.mode === 'wrong';
+  setHeader('答题结果', data.title, `${fromWrong ? '<a class="btn soft sm" href="#/wrong">回到错题本</a>' : ''}<a class="btn soft sm" href="#/papers">返回套卷</a><a class="btn soft sm" href="#/history">答题记录</a>`);
   state.resultSid = Number(data.id);
   const total = Number(data.total_score || 0);
   const earned = Number(data.earned_score || 0);
@@ -673,7 +674,7 @@ function renderSessionResult(data, options = {}) {
         </div>
         <div class="btn-row" style="margin-top:12px">
           ${data.paper_id ? `<button class="btn primary sm" data-action="start-paper" data-id="${data.paper_id}">再做一次</button>` : ''}
-          ${(data.mode === 'review' || data.mode === 'wrong') ? `<a class="btn soft sm" href="#/wrong">回到错题本</a>` : ''}
+          ${fromWrong ? `<a class="btn soft sm" href="#/wrong">回到错题本</a>` : ''}
           <a class="btn soft sm" href="#/history">查看全部记录</a>
           <button class="btn soft sm" data-action="scroll-eval">查看 AI 评价 ↓</button>
         </div>
@@ -742,7 +743,7 @@ async function renderWrong(seq, query) {
         <div class="q-explain"><strong>参考答案：</strong>${esc((q.answer || []).join(' / ') || '—')}<br><strong>解析：</strong>${esc(q.explanation || '暂无解析')}</div>
       </details>
       <div class="wrong-actions">
-        <button class="btn soft sm" data-action="wrong-view" data-qid="${q.id}">查看 / 下一题</button>
+        <button class="btn soft sm" data-action="wrong-view" data-qid="${q.id}">查看</button>
         <button class="btn primary sm" data-action="wrong-practice" data-qid="${q.id}" data-mastered="${it.status === 'mastered' ? '1' : '0'}">练习此题</button>
         <button class="btn soft sm" data-action="wrong-edit" data-qid="${q.id}">编辑错因 / 笔记</button>
         <button class="btn soft sm" data-action="ask-ai-wrong" data-qid="${q.id}">问 AI</button>

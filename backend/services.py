@@ -1751,13 +1751,17 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
     reason = ""
     auto_paper_id = pid
     best: dict[str, Any] | None = None
+    try:
+        min_date = str(row["task_date"] or "")
+    except (KeyError, IndexError):
+        min_date = ""
 
     def pct_of(s: sqlite3.Row) -> float:
         max_score = float(s["max_score"] or 0)
         return round(float(s["earned"] or 0) * 100 / max_score, 1) if max_score > 0 else 0.0
 
     if pid:
-        paper = conn.execute("SELECT id,title,kind FROM papers WHERE id=?", (pid,)).fetchone()
+        paper = conn.execute("SELECT id FROM papers WHERE id=?", (pid,)).fetchone()
         if not paper:
             blocked, reason = True, "关联的套卷不存在"
         else:
@@ -1767,10 +1771,15 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
             ).fetchone()["c"] or 0)
             if available > 0 and minq > available:
                 minq, adjusted = available, True
-            rows = conn.execute(
+            sql = (
                 "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,s.total_questions,s.total_score,s.earned_score "
-                "FROM quiz_sessions s WHERE s.status='completed' AND s.paper_id=?", (pid,)
-            ).fetchall()
+                "FROM quiz_sessions s WHERE s.status='completed' AND s.paper_id=?"
+            )
+            args: list[Any] = [pid]
+            if min_date:
+                sql += " AND date(COALESCE(s.completed_at,s.started_at)) >= date(?)"
+                args.append(min_date)
+            rows = conn.execute(sql, args).fetchall()
             candidates = []
             for s in rows:
                 max_score = float(s["total_score"] or 0)
@@ -1792,10 +1801,15 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
             minq, adjusted = available, True
         if papers and int(papers[0]["cnt"]) >= minq:
             auto_paper_id = int(papers[0]["paper_id"])
-        rows = conn.execute(
+        sql = (
             "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,s.total_questions,s.total_score,s.earned_score "
             "FROM quiz_sessions s WHERE s.status='completed' AND s.paper_id IS NOT NULL"
-        ).fetchall()
+        )
+        args = []
+        if min_date:
+            sql += " AND date(COALESCE(s.completed_at,s.started_at)) >= date(?)"
+            args.append(min_date)
+        rows = conn.execute(sql, args).fetchall()
         candidates = []
         for s in rows:
             if int(s["total_questions"] or 0) < minq:
@@ -1824,16 +1838,19 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
             else:
                 if minq > available:
                     minq, adjusted = available, True
-                rows = conn.execute(
+                date_sql = " AND date(COALESCE(s.completed_at,s.started_at)) >= date(?) " if min_date else " "
+                sql = (
                     "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,"
                     "COUNT(DISTINCT sq.question_id) matched_count, COALESCE(SUM(a.score),0) earned, "
                     "COALESCE(SUM(a.max_score),0) max_score "
                     "FROM quiz_sessions s JOIN session_questions sq ON sq.session_id=s.id "
                     "JOIN questions q ON q.id=sq.question_id "
                     "JOIN attempts a ON a.session_id=s.id AND a.question_id=sq.question_id "
-                    "WHERE s.status='completed' AND q.chapter_id IN (" + marks + ") " + _mode_filter(mode) + " "
-                    "GROUP BY s.id HAVING matched_count >= ?", tuple(cids) + (minq,)
-                ).fetchall()
+                    "WHERE s.status='completed' AND q.chapter_id IN (" + marks + ") " + _mode_filter(mode) + date_sql +
+                    "GROUP BY s.id HAVING matched_count >= ?"
+                )
+                args = list(cids) + ([min_date] if min_date else []) + [minq]
+                rows = conn.execute(sql, tuple(args)).fetchall()
             candidates = []
             for s in rows:
                 pct = pct_of(s)

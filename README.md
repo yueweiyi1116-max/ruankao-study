@@ -36,7 +36,7 @@ python run.py --no-import        # 启动时不扫描 Markdown
 | 知识点 | 113 |
 | 文档（笔记、计划、测试、真题等） | 40 |
 | 套卷 / 测试集 | 18 |
-| 学习计划 | 1（4 个阶段、65 个任务） |
+| 学习计划 | 1（4 个阶段、115 个任务，2026-12-27 重启版） |
 
 > 初始进度为空：源文档里「已生成/已完成章节」只是资料覆盖范围，不代表你的真实学习进度；请按自己的情况勾选任务、作答与标记掌握度。
 
@@ -61,7 +61,7 @@ python run.py --no-import        # 启动时不扫描 Markdown
 - 主观题（简答、案例、论文等）在结果页展开「自主评分 / 改分」，填写得分与评语；自评分会计入记录得分并回写数据库。
 - 所有作答、会话、自评、错题、学习计划进度和知识点掌握度都实时写入 SQLite，刷新页面不丢失。
 
-![学习计划：任务概述、章节笔记与测试自动判定](docs/ui-plan-progress.png)
+![2026-12-27 重启版学习计划与自动判定](docs/ui-plan-restart.png)
 
 ## 三、目录结构
 
@@ -71,8 +71,9 @@ python run.py --no-import        # 启动时不扫描 Markdown
 ├─ backend/
 │  ├─ config.py              # 路径、端口、环境变量
 │  ├─ db.py                  # SQLite schema 与连接
-│  ├─ seed.py                # 章节、初始计划、种子知识点
-│  ├─ importer.py            # Markdown 解析导入 + JSON bundle 入库
+│  ├─ seed.py                # 章节、种子知识点，并确保重启版计划存在
+│  ├─ plan_baseline.py       # 2026-12-27 起的 4 阶段 115 任务备考基线
+│  ├─ importer.py            # Markdown 解析导入 + JSON 资料包/自动化计划入库
 │  ├─ ingest_cli.py          # 自动化任务入库命令行
 │  ├─ services.py            # 业务逻辑（答题判分、错题、计划、统计、导出备份）
 │  ├─ retrieval.py           # 只读 SQLite 检索层、8 个模型工具与工具定义
@@ -89,7 +90,6 @@ python run.py --no-import        # 启动时不扫描 Markdown
 │  ├─ study.db               # 主数据库（唯一数据源）
 │  └─ backups/               # 设置页生成的手动备份
 ├─ docs/                     # UI 截图
-├─ imports/                  # 外部资料包相关的可选目录
 └─ .e2e/                     # 端到端测试脚本与临时清理脚本
 ```
 
@@ -101,19 +101,19 @@ python run.py --no-import        # 启动时不扫描 Markdown
 - 导出：设置与数据 →「导出 JSON」，下载包含题库、笔记、计划、作答、错题本的完整 JSON。
 - 导入自动化资料包：设置与数据 →「导入 JSON」，把外部任务生成的 bundle 写入数据库。
 - 迁移：复制整个项目目录（或至少 `data/study.db` 与源 Markdown 目录）即可。
-- 更新源 Markdown 后：点击设置页或概览页「同步资料」，或运行 `python backend\ingest_cli.py --sync`；同步是幂等更新，重复执行不会产生重复题或重复计划。
+- 更新源 Markdown 或自动化计划 JSON 后：点击设置页或概览页「同步资料」，或运行 `python backend\ingest_cli.py --sync`；同步是幂等更新，重复执行不会产生重复题、重复计划或重复任务。
 
 ## 五、自动化任务接入
 
-用户每日/每周备考自动化任务生成新内容时，需要把内容落入本系统供客户端使用。本项目提供三层入口，自动化任务应优先使用它们，而不是直接改写 SQLite：
+用户每日/每周备考自动化任务生成新内容时，需要把内容落入本系统供客户端使用。本项目提供多种入口，自动化任务应优先使用它们，而不是直接改写 SQLite：
 
-### 1. 标准 Markdown 自动扫描（推荐给每日计划/笔记/测试）
+### 1. 标准 Markdown 自动扫描（推荐给学习笔记、测试与资料）
 
 沿用 `软件设计师备考` 现有目录结构，把新文件放入：
 
 - 学习笔记/知识点：`04_学习笔记\*.md`
 - 日测/周测/模拟/真题精选：`06_测试集\*.md`、`05_真题解析\*.md`
-- 计划/周总结等：沿用现有文件命名
+- 学习计划、阶段与任务不走 Markdown 扫描，请使用下方第 3 节的 `08_自动化计划` 目录
 
 然后执行：
 
@@ -122,7 +122,7 @@ cd E:\deepseek-workspace\searcher\软考学习系统
 python backend\ingest_cli.py --sync
 ```
 
-会自动识别文档类型、章节、课时/真题题目，并幂等更新题库、套卷与知识点。
+会自动识别文档类型、章节、课时/真题题目，并幂等更新题库、套卷与知识点；`--sync` 同时扫描 `08_自动化计划` 中的结构化计划 JSON。
 
 ### 2. 额外指定 Markdown 文件
 
@@ -132,7 +132,29 @@ python backend\ingest_cli.py --sync
 python backend\ingest_cli.py --markdown "D:\资料\新日测.md" --sync
 ```
 
-### 3. 结构化 JSON 资料包（适合自动化任务直接产出）
+### 3. 自动化计划目录（计划 / 阶段 / 任务）
+
+每次自动化任务生成或更新学习计划时，把计划 JSON 写入：
+
+```text
+E:\deepseek-workspace\searcher\软件设计师备考\08_自动化计划\*.json
+```
+
+文件结构可以是完整的 bundle，也可以只包含 `plans` 字段（`plans[].phases[].tasks[]`）；请为计划、阶段、任务提供稳定且不重复的 `uid`，并为自动任务配置 `rule`（见第 5 节）。
+
+```powershell
+cd E:\deepseek-workspace\searcher\软考学习系统
+python backend\ingest_cli.py --sync
+# 也可以只扫描该目录（目录不存在时会跳过）
+python backend\ingest_cli.py --bundle-dir "..\软件设计师备考\08_自动化计划"
+```
+
+- `--sync` 会同时同步 Markdown 资料与 `08_自动化计划\*.json`，支持 UTF-8 BOM；按 `uid` 幂等更新，重复执行不会重复创建计划、阶段或任务。
+- 已有计划可以追加新阶段或任务；同一 `uid` 只更新文件里提供的字段，未提供的字段保持原值。
+- 命令会输出 JSON 统计；请检查 `errors` 为 `[]`。创建结果可在客户端「学习计划」或 `GET /api/plans` 查看。
+- 每日/每周自动化任务的提示词已要求采用此方式（见第 6 节）；自动化任务不要直接改写 SQLite。
+
+### 4. 结构化 JSON 资料包（适合自动化任务直接产出）
 
 ```powershell
 python backend\ingest_cli.py --bundle D:\资料\bundle.json
@@ -199,7 +221,7 @@ Get-Content D:\资料\bundle.json -Raw -Encoding UTF8 | python backend\ingest_cl
 - 入库命令会输出 JSON 统计。请检查 `errors` 为 `[]`；重复导入同一 uid 时数量保持稳定。
 - 自动化生成的选择题/解析仅供参考，请与教程和官方考纲核对后再作为正式依据。
 
-### 4. 计划任务完成规则（bundle 字段）
+### 5. 计划任务完成规则（bundle 字段）
 
 `plans[].phases[]` 可带 `criteria` 阶段门禁：`min_task_pct`（阶段内任务完成百分比，默认 100）与 `min_avg_score`（阶段内测试任务均分，默认 60）。阶段完成时计划自动标记为已完成；任一自动条件失效（例如取消章节笔记勾选或改分后不再达标）时，任务、阶段与计划都会自动回退。`phases[].tasks[]` 可带 `rule`，支持四类完成条件：
 
@@ -213,7 +235,7 @@ Get-Content D:\资料\bundle.json -Raw -Encoding UTF8 | python backend\ingest_cl
 {"kind": "test", "paper_id": null, "require_paper": false, "chapter_ids": [4], "min_questions": 5, "min_score_pct": 60, "session_mode": "practice"}
 ```
 
-测试达标：在已完成作答记录中，找到匹配范围、模式与题量（或指定 `paper_id` 套卷）且得分率最高的一场达到 `min_score_pct`；`session_mode` 为 `practice`、`daily` 或 `exam`，`require_paper=true` 表示必须完成套卷类测试。
+测试达标：在已完成作答记录中，找到匹配范围、模式与题量（或指定 `paper_id` 套卷）且得分率最高的一场达到 `min_score_pct`；只统计在任务计划日期（`task_date`）当天或之后完成的测试，避免历史成绩提前勾选未来任务。`session_mode` 为 `practice`、`daily` 或 `exam`，`require_paper=true` 表示必须完成套卷类测试。
 
 ```json
 {"kind": "combo", "chapter_ids": [4], "min_questions": 10, "min_score_pct": 60, "session_mode": "practice"}
@@ -227,7 +249,7 @@ Get-Content D:\资料\bundle.json -Raw -Encoding UTF8 | python backend\ingest_cl
 
 手动确认：保留手工勾选，适合休息调整、考前准备等无法自动判定的任务；任务详情仍可填写学习备注，但备注不会自动把任务标记完成。
 
-旧版 `knowledge` / `deliverable` 或带 `deliverable_required` 的规则在启动、同步和重算时会自动迁移为新的 `notes` / `test` / `combo` / `manual` 判定；原有 65 个计划任务也会自动补齐规则。学习备注/心得和可选链接保存在任务备注中（接口兼容 `/api/tasks/{id}/note` 与旧 `/deliverable` 别名），只作为个人记录，不参与完成任务判定。
+旧版 `knowledge` / `deliverable` 或带 `deliverable_required` 的规则在启动、同步和重算时会自动迁移为新的 `notes` / `test` / `combo` / `manual` 判定。原 65 任务的四阶段计划已于 2026-12-27 替换为 115 任务的重启版基线（涵盖 12 章、至 2027-05-22；四阶段为 72 / 25 / 12 / 6 个任务，其中测试任务 86 个、笔记+测试组合 28 个、考前手动确认 1 个）；重启前的数据库保存在 `data/study_before_plan_restart_20261227_201756.db`，历史作答与错题记录保留。学习备注/心得和可选链接保存在任务备注中（接口兼容 `/api/tasks/{id}/note` 与旧 `/deliverable` 别名），只作为个人记录，不参与完成任务判定。
 
 **资料不足时的自动适配**：
 - 计划任务关联章节暂时没有学习笔记/知识点时，仍可通过知识点的章节笔记勾选（或测试任务按可用题量）完成；不会要求用户提交交付物，也不会因此永久阻塞。
@@ -236,9 +258,9 @@ Get-Content D:\资料\bundle.json -Raw -Encoding UTF8 | python backend\ingest_cl
 
 任务详情页的「开始测试」会按规则自动创建对应章节/题量的答题会话并关联 `task_id`；章节笔记勾选 `PUT /api/chapters/{id}/notes`、交卷、自评分/改分、删除记录后，后端都会重新计算任务状态与阶段门禁。`GET /api/plans/{id}` 返回任务的 `rule`、`requirements`、`progress`、`links`、`note` 及阶段的 `status`、`criteria`、`notes_done`、`notes_total`、`test_avg`、`requirement_summary`；`GET /api/tasks/{id}` 查看单个任务，`PUT /api/tasks/{id}/note` 保存学习备注，`POST /api/tasks/{id}/test` 直接创建该任务的章节测试会话，`POST /api/plans/sync` 手动重算。
 
-### 5. 定时任务已接入入库要求
+### 6. 定时任务已接入入库要求
 
-本会话的「软件设计师备考」定时任务提示词已追加数据库入库要求：每次生成/更新计划、测试题、笔记或解析后，必须按上面的命令同步入库并报告统计与错误。
+本会话的「软件设计师备考」定时任务提示词已更新：每次生成/更新学习计划、阶段、任务、测试题、笔记或解析后，必须把计划 JSON 写入 `软件设计师备考\08_自动化计划\*.json`、把资料 Markdown 写入对应目录，然后运行 `python backend\ingest_cli.py --sync`，检查 `errors` 并报告新增/更新统计；同时保持原有的学习计划与数据库同步要求。
 
 > 注意：该定时任务目前处于 **已暂停** 状态（最后更新于 2026-12-27，保持暂停、未擅自恢复）。如需恢复每日 9:00（Asia/Shanghai）自动运行，请在 DSH 的定时任务/日程界面重新启用；恢复后它会自动执行上述入库流程。
 
@@ -325,7 +347,7 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 - 已通过浏览器端到端脚本 `.e2e/round-02.mjs`（Edge Headless，覆盖概览、套卷、题库 CRUD、单题作答、主观题自评、错题复习/错因笔记/掌握标记、知识点 CRUD 与掌握状态、资料阅读、学习计划增删改勾选、设置、记录、数据库计数与清理）。
 - 提交确认修复测试 `.e2e/submit-confirm.mjs` 通过：存在未作答题时，点击“提交试卷”会显示页面内确认框（不再依赖浏览器原生 confirm），取消 / Esc 均不提交，确认后正常提交并显示结果页；测试同时断言全程无原生弹窗、不会提前提交。
 - 自动化入库测试：`--bundle` 带 BOM 文件首次导入与重复导入均无错误，题目/知识点/套卷/计划/任务各 1 条，无重复；`--sync` 返回 `errors: []` 且 `*_created: 0`（基线已同步）。
-- 服务健康检查：`GET /api/health` 返回有效计数（344 / 113 / 40 / 18 / 1 / 65）。
+- 服务健康检查：`GET /api/health` 返回有效计数（2026-12-27 重启版基线：344 / 113 / 40 / 18 / 1 / 115；错题 29、作答记录 83）。
 - AI 答疑后端集成测试 `.e2e/test-ai-backend.py` 全部通过：使用本地模拟 OpenAI 兼容服务验证配置保存与密钥不回显、连接测试、知识点/错题/题目上下文快照、消息落库、上游错误处理与自动清理。
 - AI 答疑浏览器端到端测试 `.e2e/round-03-ai.mjs` 通过：验证设置页保存与测试连接、知识点/错题/题目入口在当前页打开小窗并带入上下文、两轮对话与历史携带、错误后恢复、历史列表、小窗展开为完整页面、页面内删除确认与新对话；另验证悬浮按钮开关、选中文字气泡引用、小窗会话 localStorage 记忆与刷新恢复；全程无原生弹窗、页面脚本错误或密钥回显。
 - AI 按需检索测试 `.e2e/test-ai-retrieval.py` 全部通过：只读连接下的跨库检索与 scope 过滤、8 个工具定义与执行、四类来源详情接口；后端+模拟服务验证 `auto` 证据注入与来源落库、`off` 不检索、`tools` 多轮工具调用、上游不支持 tools 的自动降级、非法工具参数继续处理、切换模型后仍返回来源。
@@ -336,8 +358,10 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 - 交卷后 AI 评价浏览器端到端测试 `.e2e/round-06-evaluation.mjs` 通过：模拟 AI 路由下交卷自动生成含五个部分的评价、薄弱章节与阶段对比展示、失败重试、改分后 stale 与重新生成、归档接口按标题/评价状态查询、历史页筛选与查看入口；同时验证快速切题时会等待作答保存完成。测试结束后自动清理临时路由/会话并恢复原生效路由。
 - AI 小窗拖拽调整测试 `.e2e/round-07-dock-resize.mjs` 通过：Edge Headless 真实鼠标拖拽左上角手柄放大/缩小、右上角锚点与视口边界/最小尺寸限制、`localStorage` 尺寸持久化、刷新后恢复、方向键微调、`Home` 与双击复位、移动端断点隐藏手柄并清除内联尺寸；全程无页面脚本错误。
 - AI 小窗拖动位置测试 `.e2e/round-08-dock-move.mjs` 通过：Edge Headless 真实鼠标拖动标题栏移动小窗，位置变化与 `localStorage` 位置持久化、刷新后恢复、关闭/重开与点击标题栏按钮不改变位置、移动后再拖拽改大小保持右上/下锚点、拖到视口边缘限制在 8px 边距、移动端清空内联定位并切回桌面恢复保存位置；同时复跑 `.e2e/round-07-dock-resize.mjs` 回归通过，全程无页面脚本错误。
-- 章节笔记 + 测试自动判定测试 `.e2e/test-plan-automation.py` 通过（临时数据库）：原有 4 个阶段、65 个任务自动补齐新规则，规则覆盖章节笔记、测试与组合任务；题库题量不足的测试任务按可用题量适配；章节笔记勾选/取消/恢复会驱动任务自动勾选/回退/恢复，测试任务创建关联会话并在达标后自动勾选，学习备注保存不会误判完成，笔记 + 测试组合任务双条件判定，手动任务保留勾选，阶段门禁与计划完成/回退、今日任务链接字段、条目导出均通过。
-- 章节笔记 + 测试自动判定浏览器端到端测试 `.e2e/round-10-plan-progress.mjs` 通过：验证今日任务显示任务概述、完成条件、进度条、章节笔记链接、测试入口和“详情 / 备注”；任务详情中可保存学习备注且不会完成任务；在知识点页勾选章节笔记后任务自动勾选；测试任务满分交卷后自动勾选；笔记 + 测试组合任务双条件通过后阶段与计划自动完成；取消/恢复章节笔记会触发任务、阶段、计划自动回退/恢复；截图 `docs/ui-plan-progress.png`，测试后清理临时会话/计划并恢复第 4 章笔记状态与基线计数。
+- 章节笔记 + 测试自动判定测试 `.e2e/test-plan-automation.py` 通过（临时数据库）：重启后 4 个阶段、115 个任务规则完整，覆盖章节笔记、测试、笔记+测试组合与手动任务；按 `task_date` 过滤历史测试；题量不足的测试任务按可用题量适配；章节笔记勾选/取消/恢复驱动任务自动勾选/回退/恢复，测试任务创建关联会话并在达标后自动勾选，学习备注保存不会误判完成，笔记 + 测试组合任务双条件判定，手动任务保留勾选，阶段门禁与计划完成/回退、今日任务链接字段、条目导出均通过。
+- 自动化计划目录入库测试 `.e2e/test-auto-plan-ingest.py` 通过（临时数据库）：`--sync` 自动识别 `08_自动化计划` 下带 BOM 的 JSON；新计划/阶段/任务入库并保留完成规则；既有基线计划可追加任务（115 → 116）且局部更新不覆盖旧标题；重复同步保持幂等。
+- 重启版计划与界面联动浏览器测试 `.e2e/round-12-plan-restart.mjs` 通过：今日任务仅显示 2 项（"重启备考：完成摸底测试（30 题）"与"计算机系统（上）：数据表示、运算与组成"），包含任务概述、完成条件进度、链接与"查看详情 / 备注"；计划页显示 4 阶段 115 任务；勾选/取消第 1 章笔记会驱动组合任务进度与自动判定并恢复；错题本按钮文案统一为"查看"；错题本题目的单题练习提交后结果页出现"回到错题本"并可返回；截图见 `docs/ui-dashboard.png`、`docs/ui-plan-restart.png`，测试后自动清理临时会话/错题并恢复笔记状态。
+- 章节笔记 + 测试自动判定浏览器端到端测试 `.e2e/round-10-plan-progress.mjs` 通过：验证今日任务显示任务概述、完成条件、进度条、章节笔记链接、测试入口和“详情 / 备注”；任务详情中可保存学习备注且不会完成任务；在知识点页勾选章节笔记后任务自动勾选；测试任务满分交卷后自动勾选；笔记 + 测试组合任务双条件通过后阶段与计划自动完成；取消/恢复章节笔记会触发任务、阶段、计划自动回退/恢复；测试后清理临时会话/计划并恢复第 4 章笔记状态与基线计数。
 - 知识点与错题本连续查看测试 `.e2e/round-11-viewer-nav.mjs` 通过：知识点详情弹窗内上一条/下一条切换、错题详情弹窗内上一题/下一题切换；错题本中题目答对后结果页显示保留/移出选择，结果接口返回错题本状态，选择保留不删除记录、选择移出会删除错题记录；测试会自动清理临时会话与错题并校验基线计数。
 
 常用验证命令：
@@ -360,11 +384,13 @@ node .e2e\round-07-dock-resize.mjs
 node .e2e\round-08-dock-move.mjs
 node .e2e\round-10-plan-progress.mjs
 node .e2e\round-11-viewer-nav.mjs
+node .e2e\round-12-plan-restart.mjs
 python .e2e\test-ai-backend.py
 python .e2e\test-ai-retrieval.py
 python .e2e\test-ai-routes.py
 python .e2e\test-ai-evaluation.py
 python .e2e\test-plan-automation.py
+python .e2e\test-auto-plan-ingest.py
 python .e2e\cleanup.py
 ```
 
@@ -374,5 +400,5 @@ python .e2e\cleanup.py
 - 当前题库为现有 Markdown 资料的导入结果，AI 生成的题目/原文整理标注为资料内容，不等同于官方真题原文；如发现题目或解析问题，可在题库/知识点/资料页直接编辑修正。
 - 页面服务只监听 `127.0.0.1`，不对外网开放；请勿用公网暴露方式共享。
 - AI 答疑为可选功能：API Key 仅保存在本机 SQLite，但本机数据库文件本身未加密，请妥善保管 `data/study.db` 及备份文件。使用 AI 时，提问与上下文会通过 HTTPS/HTTP 发送到你配置的服务商。
-- 测试脚本 `.e2e/test-ai-backend.py`、`.e2e/test-ai-retrieval.py`、`.e2e/test-ai-routes.py`、`.e2e/test-ai-evaluation.py`、`.e2e/test-plan-automation.py`、`.e2e/round-03-ai.mjs` 至 `.e2e/round-06-evaluation.mjs` 使用本地模拟服务或临时数据库，不需要真实 API Key；`.e2e/round-07-dock-resize.mjs`、`.e2e/round-08-dock-move.mjs` 只读取本地页面与服务健康接口，不修改题库或设置。`round-10-plan-progress.mjs` 通过运行中的本机服务创建临时计划/任务/测试会话并在结束后清理，执行时会短暂修改第 4 章笔记完成状态再恢复；请避免与其他用户操作同时运行。浏览器测试会自动恢复 AI 生效路由与设置并清理测试路由、测试会话。
+- 测试脚本 `.e2e/test-ai-backend.py`、`.e2e/test-ai-retrieval.py`、`.e2e/test-ai-routes.py`、`.e2e/test-ai-evaluation.py`、`.e2e/test-plan-automation.py`、`.e2e/test-auto-plan-ingest.py`、`.e2e/round-03-ai.mjs` 至 `.e2e/round-06-evaluation.mjs` 使用本地模拟服务或临时数据库，不需要真实 API Key；`.e2e/round-07-dock-resize.mjs`、`.e2e/round-08-dock-move.mjs` 只读取本地页面与服务健康接口，不修改题库或设置。`round-10-plan-progress.mjs` 通过运行中的本机服务创建临时计划/任务/测试会话并在结束后清理，执行时会短暂修改第 4 章笔记完成状态再恢复；`round-12-plan-restart.mjs` 会短暂修改第 1 章笔记完成状态、创建并清理临时错题/会话；请避免与其他用户操作同时运行。浏览器测试会自动恢复 AI 生效路由与设置并清理测试路由、测试会话。
 - 若修改了 `backend/server.py` 等后端代码，需要重启 `python run.py` 才会生效；仅修改前端静态文件刷新页面即可。

@@ -699,88 +699,104 @@ def ingest_bundle(bundle: dict[str, Any], conn: sqlite3.Connection | None = None
             try:
                 title = str(plan.get("title") or f"自动计划 {i + 1}")
                 uid = str(plan.get("uid") or _gen_uid("plan-auto", title + str(plan.get("start_date", "")) + str(plan.get("end_date", ""))))
-                start_date, end_date = str(plan.get("start_date") or ""), str(plan.get("end_date") or "")
+                existing_plan = conn.execute("SELECT * FROM study_plans WHERE uid=?", (uid,)).fetchone()
+                cur_plan = dict(existing_plan) if existing_plan else {}
+                start_date = str(plan.get("start_date") or cur_plan.get("start_date") or "")
+                end_date = str(plan.get("end_date") or cur_plan.get("end_date") or "")
                 if not start_date or not end_date:
-                    raise ValueError("plan 需要 start_date 与 end_date")
-                existing = conn.execute("SELECT id FROM study_plans WHERE uid=?", (uid,)).fetchone()
-                if existing:
-                    plan_id = existing["id"]
+                    raise ValueError("新建 plan 需要 start_date 与 end_date")
+                if existing_plan:
+                    plan_id = int(existing_plan["id"])
                     conn.execute(
                         "UPDATE study_plans SET title=?,description=?,start_date=?,end_date=?,status=?,source=?,updated_at=? WHERE id=?",
-                        (title, str(plan.get("description") or ""), start_date, end_date, str(plan.get("status") or "active"),
-                         str(plan.get("source") or "automation"), ts, plan_id),
+                        (str(plan.get("title") or cur_plan.get("title") or title),
+                         str(plan.get("description")) if "description" in plan else str(cur_plan.get("description") or ""),
+                         start_date, end_date,
+                         str(plan.get("status") or cur_plan.get("status") or "active"),
+                         str(plan.get("source") or cur_plan.get("source") or "automation"), ts, plan_id),
                     )
                 else:
                     cur = conn.execute(
                         "INSERT INTO study_plans(uid,title,description,start_date,end_date,status,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                        (uid, title, str(plan.get("description") or ""), start_date, end_date, str(plan.get("status") or "active"),
-                         str(plan.get("source") or "automation"), ts, ts),
+                        (uid, title, str(plan.get("description") or ""), start_date, end_date,
+                         str(plan.get("status") or "active"), str(plan.get("source") or "automation"), ts, ts),
                     )
                     plan_id = cur.lastrowid
-                for pi, phase in enumerate(plan.get("phases", []) or [], start=1):
-                    pname = str(phase.get("name") or f"阶段 {pi}")
-                    puid = str(phase.get("uid") or _gen_uid("phase-auto", uid + pname))
-                    ex_phase = conn.execute("SELECT id FROM study_phases WHERE uid=?", (puid,)).fetchone()
-                    phase_criteria = phase.get("criteria") if isinstance(phase.get("criteria"), dict) else None
-                    phase_criteria_json = json_dumps(phase_criteria) if phase_criteria is not None else None
+                next_phase_order = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM study_phases WHERE plan_id=?", (plan_id,)
+                ).fetchone()["n"]
+                for phase in plan.get("phases", []) or []:
+                    pname_in = str(phase.get("name") or "").strip()
+                    puid = str(phase.get("uid") or _gen_uid("phase-auto", uid + pname_in))
+                    ex_phase = conn.execute("SELECT * FROM study_phases WHERE uid=?", (puid,)).fetchone()
+                    if ex_phase is None and pname_in:
+                        ex_phase = conn.execute(
+                            "SELECT * FROM study_phases WHERE plan_id=? AND name=?", (plan_id, pname_in)
+                        ).fetchone()
+                    cur_phase = dict(ex_phase) if ex_phase else {}
+                    pname = pname_in or str(cur_phase.get("name") or f"阶段 {next_phase_order}")
+                    pstart = str(phase.get("start_date") or cur_phase.get("start_date") or start_date)
+                    pend = str(phase.get("end_date") or cur_phase.get("end_date") or end_date)
+                    pgoal = str(phase.get("goal")) if "goal" in phase else str(cur_phase.get("goal") or "")
                     if ex_phase:
-                        phase_id = ex_phase["id"]
-                        if phase_criteria_json is not None:
+                        phase_id = int(ex_phase["id"])
+                        porder = int(phase.get("sort_order")) if phase.get("sort_order") is not None else int(cur_phase.get("sort_order") or next_phase_order)
+                        if isinstance(phase.get("criteria"), dict):
                             conn.execute(
-                                "UPDATE study_phases SET plan_id=?,name=?,start_date=?,end_date=?,goal=?,sort_order=?,"
-                                "criteria_json=? WHERE id=?",
-                                (plan_id, pname, str(phase.get("start_date") or start_date), str(phase.get("end_date") or end_date),
-                                 str(phase.get("goal") or ""), pi, phase_criteria_json, phase_id),
+                                "UPDATE study_phases SET plan_id=?,name=?,start_date=?,end_date=?,goal=?,sort_order=?,criteria_json=? WHERE id=?",
+                                (plan_id, pname, pstart, pend, pgoal, porder, json_dumps(phase["criteria"]), phase_id),
                             )
                         else:
                             conn.execute(
                                 "UPDATE study_phases SET plan_id=?,name=?,start_date=?,end_date=?,goal=?,sort_order=? WHERE id=?",
-                                (plan_id, pname, str(phase.get("start_date") or start_date), str(phase.get("end_date") or end_date),
-                                 str(phase.get("goal") or ""), pi, phase_id),
+                                (plan_id, pname, pstart, pend, pgoal, porder, phase_id),
                             )
                     else:
+                        if phase.get("sort_order") is not None:
+                            porder = int(phase["sort_order"])
+                        else:
+                            porder = next_phase_order
+                            next_phase_order += 1
+                        pcriteria = json_dumps(phase["criteria"]) if isinstance(phase.get("criteria"), dict) else "{}"
                         cur = conn.execute(
                             "INSERT INTO study_phases(plan_id,uid,name,start_date,end_date,goal,sort_order,criteria_json) VALUES(?,?,?,?,?,?,?,?)",
-                            (plan_id, puid, pname, str(phase.get("start_date") or start_date), str(phase.get("end_date") or end_date),
-                             str(phase.get("goal") or ""), pi, phase_criteria_json or "{}"),
+                            (plan_id, puid, pname, pstart, pend, pgoal, porder, pcriteria),
                         )
                         phase_id = cur.lastrowid
-                    for ti, task in enumerate(phase.get("tasks", []) or [], start=1):
+                    for task in phase.get("tasks", []) or []:
                         ttitle = str(task.get("title") or "").strip()
                         if not ttitle:
                             continue
                         tuid = str(task.get("uid") or _gen_uid("task-auto", uid + puid + ttitle + str(task.get("task_date", ""))))
-                        ex_task = conn.execute("SELECT id FROM plan_tasks WHERE uid=?", (tuid,)).fetchone()
-                        task_rule = task.get("rule") if isinstance(task.get("rule"), dict) else None
-                        task_rule_json = json_dumps(task_rule) if task_rule is not None else None
+                        ex_task = conn.execute("SELECT * FROM plan_tasks WHERE uid=?", (tuid,)).fetchone()
+                        cur_task = dict(ex_task) if ex_task else {}
+                        next_task_order = conn.execute(
+                            "SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM plan_tasks WHERE plan_id=? AND phase_id=?",
+                            (plan_id, phase_id),
+                        ).fetchone()["n"]
+                        tdate = str(task.get("task_date") or cur_task.get("task_date") or start_date)
+                        tdue = str(task.get("due_date") or task.get("task_date") or cur_task.get("due_date") or tdate)
+                        ttype = str(task.get("task_type") or cur_task.get("task_type") or "study")
+                        tdesc = str(task.get("description")) if "description" in task else str(cur_task.get("description") or "")
+                        tchapter = task.get("chapter_id") if "chapter_id" in task else cur_task.get("chapter_id")
+                        tpriority = str(task.get("priority") or cur_task.get("priority") or "normal")
+                        tminutes = int(task.get("estimated_minutes")) if task.get("estimated_minutes") is not None else int(cur_task.get("estimated_minutes") or 0)
+                        tstatus = str(task.get("status") or cur_task.get("status") or "pending")
+                        torder = int(task.get("sort_order")) if task.get("sort_order") is not None else (int(cur_task.get("sort_order")) if cur_task else next_task_order)
+                        trule = json_dumps(task["rule"]) if isinstance(task.get("rule"), dict) else (cur_task.get("rule_json") or "{}")
                         if ex_task:
-                            if task_rule_json is not None:
-                                conn.execute(
-                                    "UPDATE plan_tasks SET plan_id=?,phase_id=?,title=?,description=?,task_date=?,due_date=?,task_type=?,"
-                                    "chapter_id=?,priority=?,estimated_minutes=?,sort_order=?,updated_at=?,rule_json=? WHERE id=?",
-                                    (plan_id, phase_id, ttitle, str(task.get("description") or ""), str(task.get("task_date") or start_date),
-                                     str(task.get("due_date") or task.get("task_date") or start_date), str(task.get("task_type") or "study"),
-                                     task.get("chapter_id"), str(task.get("priority") or "normal"), int(task.get("estimated_minutes") or 0),
-                                     ti, ts, task_rule_json, ex_task["id"]),
-                                )
-                            else:
-                                conn.execute(
-                                    "UPDATE plan_tasks SET plan_id=?,phase_id=?,title=?,description=?,task_date=?,due_date=?,task_type=?,"
-                                    "chapter_id=?,priority=?,estimated_minutes=?,sort_order=?,updated_at=? WHERE id=?",
-                                    (plan_id, phase_id, ttitle, str(task.get("description") or ""), str(task.get("task_date") or start_date),
-                                     str(task.get("due_date") or task.get("task_date") or start_date), str(task.get("task_type") or "study"),
-                                     task.get("chapter_id"), str(task.get("priority") or "normal"), int(task.get("estimated_minutes") or 0),
-                                     ti, ts, ex_task["id"]),
-                                )
+                            conn.execute(
+                                "UPDATE plan_tasks SET plan_id=?,phase_id=?,title=?,description=?,task_date=?,due_date=?,task_type=?,"
+                                "chapter_id=?,priority=?,estimated_minutes=?,status=?,sort_order=?,updated_at=?,rule_json=? WHERE id=?",
+                                (plan_id, phase_id, ttitle, tdesc, tdate, tdue, ttype, tchapter, tpriority, tminutes,
+                                 tstatus, torder, ts, trule, ex_task["id"]),
+                            )
                         else:
                             conn.execute(
                                 "INSERT INTO plan_tasks(plan_id,phase_id,uid,title,description,task_date,due_date,task_type,chapter_id,priority,"
                                 "estimated_minutes,status,sort_order,source,created_at,updated_at,rule_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                (plan_id, phase_id, tuid, ttitle, str(task.get("description") or ""), str(task.get("task_date") or start_date),
-                                 str(task.get("due_date") or task.get("task_date") or start_date), str(task.get("task_type") or "study"),
-                                 task.get("chapter_id"), str(task.get("priority") or "normal"), int(task.get("estimated_minutes") or 0),
-                                 str(task.get("status") or "pending"), ti, str(task.get("source") or "automation"), ts, ts,
-                                 task_rule_json or "{}"),
+                                (plan_id, phase_id, tuid, ttitle, tdesc, tdate, tdue, ttype, tchapter, tpriority, tminutes,
+                                 tstatus, torder, str(task.get("source") or "automation"), ts, ts, trule),
                             )
                         stats["tasks"] += 1
                 stats["plans"] += 1
@@ -797,3 +813,49 @@ def ingest_bundle(bundle: dict[str, Any], conn: sqlite3.Connection | None = None
         if own_conn:
             conn.close()
     return stats
+
+
+def import_bundle_dir(
+    conn: sqlite3.Connection | None = None,
+    bundle_dir: str | Path | None = None,
+    source_label: str = "automation",
+) -> dict[str, Any]:
+    """扫描自动化计划目录中的 JSON 资料包，按文件名顺序幂等入库。
+
+    默认目录为 `软件设计师备考/08_自动化计划`。`--sync` 会同时同步 Markdown
+    与这里的 JSON 资料包，因此定时任务每次执行都可以自动补充计划、阶段、
+    任务、题目、知识点与学习资料。
+    """
+    own_conn = conn is None
+    if conn is None:
+        conn = connect()
+    src = Path(bundle_dir) if bundle_dir else (SOURCE_DIR / "08_自动化计划")
+    stats: dict[str, Any] = {
+        "bundles": 0, "files": [], "documents": 0, "knowledge_points": 0,
+        "questions": 0, "papers": 0, "plans": 0, "tasks": 0, "errors": [],
+    }
+    try:
+        if not src.exists():
+            return stats
+        paths = sorted(p for p in src.rglob("*.json") if p.is_file())
+        for path in paths:
+            rel = path.relative_to(src).as_posix()
+            try:
+                raw = path.read_text(encoding="utf-8-sig").lstrip("\ufeff")
+                bundle = json.loads(raw)
+                if isinstance(bundle, dict) and isinstance(bundle.get("bundle"), dict):
+                    bundle = bundle["bundle"]
+                if not isinstance(bundle, dict):
+                    raise ValueError("资料包必须是 JSON 对象")
+                res = ingest_bundle(bundle, conn, f"{source_label}/{rel}")
+                for key in ("documents", "knowledge_points", "questions", "papers", "plans", "tasks"):
+                    stats[key] += int(res.get(key, 0))
+                stats["errors"].extend(f"{rel}: {e}" for e in (res.get("errors") or []))
+                stats["bundles"] += 1
+                stats["files"].append(rel)
+            except Exception as exc:  # 单个资料包失败不影响其他文件
+                stats["errors"].append(f"{rel}: {type(exc).__name__}: {exc}")
+        return stats
+    finally:
+        if own_conn:
+            conn.close()

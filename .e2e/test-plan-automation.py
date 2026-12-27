@@ -34,15 +34,15 @@ def main():
     dbm.init_db(tmp_db)
     conn = dbm.connect(tmp_db)
     try:
-        # 1. 生产基线可迁移，原有 65 个任务补齐新规则
+        # 1. 生产基线可迁移，12-27 重启版 115 个任务都已带完成规则
         plans = svc.list_plans(conn, {})
         base_plan = next(p for p in plans["items"] if p["title"].startswith("软件设计师"))
-        ok(base_plan["task_count"] == 65, "原有计划仍是 65 个任务")
+        ok(base_plan["task_count"] == 115, "重启基线计划为 115 个任务")
         ok(all(t.get("rule") and t.get("requirements") for t in base_plan["tasks"]), "每个任务都补齐了规则与完成条件")
         effective_kinds = {t["rule"]["kind"] for t in base_plan["tasks"]}
         ok(effective_kinds <= {"notes", "test", "combo", "manual"}, "原有任务只使用新规则类型")
-        ok({"notes", "test", "combo"} <= effective_kinds, "自动规则覆盖章节笔记、测试与组合任务")
-        ok(len([t for t in base_plan["tasks"] if t["rule"]["kind"] == "notes"]) >= 2, "笔记索引类任务不再被当成练习或交付物")
+        ok({"test", "combo"} <= effective_kinds, "自动规则覆盖测试与笔记+测试组合任务")
+        ok(len([t for t in base_plan["tasks"] if t["rule"]["kind"] == "combo" and any(r.get("code") == "notes" for r in t["requirements"])]) >= 2, "组合任务包含章节笔记条件")
         ok(all(t["rule_status"] != "blocked" for t in base_plan["tasks"]), "现有任务不因缺资料而阻塞")
         adapted = [
             t for t in base_plan["tasks"]
