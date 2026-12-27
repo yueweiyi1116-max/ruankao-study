@@ -293,6 +293,7 @@ def _chat_completion_message(
     *,
     max_tokens: int | None = None,
     tools: list[dict[str, Any]] | None = None,
+    payload_extra: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
     payload = {
         "model": config["model"],
@@ -304,6 +305,8 @@ def _chat_completion_message(
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+    if payload_extra:
+        payload.update(payload_extra)
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if config["api_key"]:
         headers["Authorization"] = f"Bearer {config['api_key']}"
@@ -374,18 +377,83 @@ def _chat_completion_message(
     else:
         message.pop("tool_calls", None)
         message.pop("function_call", None)
-        if not content:
-            content = _string(message.get("reasoning_content"))
-            message["content"] = content
     if not content and not normalized:
+        if _string(message.get("reasoning_content")):
+            raise svc.ApiError(
+                "模型只返回了思考过程，没有给出正式回答；请关闭深度思考或提高最大输出 tokens 后重试",
+                502,
+            )
         raise svc.ApiError("AI 服务返回了空回答", 502)
     return message, latency_ms
 
 
-def _chat_completion(config: dict[str, Any], messages: list[dict[str, Any]], *, max_tokens: int | None = None) -> tuple[str, int]:
-    message, latency_ms = _chat_completion_message(config, messages, max_tokens=max_tokens)
+_THINKING_OFF_PAYLOAD = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def _thinking_param_rejected(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return (
+        "http 400" in text
+        or "http 422" in text
+        or "chat_template_kwargs" in text
+        or "enable_thinking" in text
+        or "unrecognized request argument" in text
+        or "unknown field" in text
+    )
+
+
+def _chat_completion(
+    config: dict[str, Any],
+    messages: list[dict[str, Any]],
+    *,
+    max_tokens: int | None = None,
+    disable_thinking: bool = False,
+) -> tuple[str, int]:
+    payload_extra = _THINKING_OFF_PAYLOAD if disable_thinking else None
+    try:
+        message, latency_ms = _chat_completion_message(
+            config, messages, max_tokens=max_tokens, payload_extra=payload_extra
+        )
+    except svc.ApiError as exc:
+        if disable_thinking and _thinking_param_rejected(exc):
+            # 部分 OpenAI 兼容服务不认识 chat_template_kwargs，自动回退普通请求。
+            message, latency_ms = _chat_completion_message(config, messages, max_tokens=max_tokens)
+        elif not disable_thinking and "思考过程" in str(exc):
+            try:
+                retry_message, retry_latency = _chat_completion_message(
+                    config,
+                    messages,
+                    max_tokens=max_tokens,
+                    payload_extra=_THINKING_OFF_PAYLOAD,
+                )
+                retry_content = _string(retry_message.get("content"))
+                if retry_content:
+                    return retry_content, retry_latency
+            except svc.ApiError:
+                pass
+            raise
+        else:
+            raise
     content = _string(message.get("content"))
     if not content:
+        if _string(message.get("reasoning_content")):
+            if not disable_thinking:
+                try:
+                    retry_message, retry_latency = _chat_completion_message(
+                        config,
+                        messages,
+                        max_tokens=max_tokens,
+                        payload_extra=_THINKING_OFF_PAYLOAD,
+                    )
+                    retry_content = _string(retry_message.get("content"))
+                    if retry_content:
+                        return retry_content, latency_ms + retry_latency
+                except svc.ApiError:
+                    pass
+            raise svc.ApiError(
+                "模型只返回了思考过程，没有给出正式回答；请关闭深度思考或提高最大输出 tokens 后重试",
+                502,
+            )
         raise svc.ApiError("AI 服务返回了空回答", 502)
     return content, latency_ms
 
@@ -447,6 +515,11 @@ def _tool_chat(
         if not tool_calls:
             content = _string(message.get("content"))
             if not content:
+                if _string(message.get("reasoning_content")):
+                    raise svc.ApiError(
+                        "模型只返回了思考过程，没有给出正式回答；请提高最大输出 tokens 或关闭深度思考后重试",
+                        502,
+                    )
                 raise svc.ApiError("AI 服务返回了空回答", 502)
             merged = retrieval.merge_sources([], collected, MAX_RETRIEVAL_SOURCES)
             return content, retrieval.public_sources(merged, limit=MAX_RETRIEVAL_SOURCES)
@@ -490,7 +563,10 @@ def _tools_unsupported(exc: Exception) -> bool:
 def test_connection(conn: sqlite3.Connection, data: dict[str, Any] | None = None) -> dict[str, Any]:
     config = _effective_config(conn, data)
     content, latency_ms = _chat_completion(
-        config, [{"role": "user", "content": "请回复“连接正常”四个字。"}], max_tokens=min(64, max(config["max_tokens"], 64))
+        config,
+        [{"role": "user", "content": "请回复“连接正常”四个字。"}],
+        max_tokens=min(64, max(config["max_tokens"], 64)),
+        disable_thinking=True,
     )
     return {
         "ok": True, "reply": _truncate(content, 500), "model": config["model"],

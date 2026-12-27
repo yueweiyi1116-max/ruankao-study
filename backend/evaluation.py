@@ -15,21 +15,54 @@ EVALUATION_SYSTEM_PROMPT = """你是“软考软件设计师”的备考教练�
 2. 必须明确回答“较上一阶段是否有进步”：有上一阶段数据时引用得分率、客观正确率的变化数字；首次测评时明确说明“首次测评，暂无上一阶段数据”。
 3. 批评要具体、对事不对人，不羞辱用户；鼓励要真诚、具体，不空泛。
 4. 若存在主观题待自评，要提醒当前总分对比可能不完整。
-5. 用中文 Markdown 输出，严格使用以下五个三级标题，顺序不变：
+5. 只输出最终评价正文，禁止输出思考过程、英文角色分析、字数统计、Word Count Check、自我检查、草稿、修改说明、前言或代码块围栏。
+6. 用中文 Markdown 输出，第一行必须是“### 总体判断”，严格使用以下五个三级标题，顺序不变：
 ### 总体判断
 ### 知识薄弱点与加强点
 ### 较上一阶段的进步
 ### 针对性强化学习建议
 ### 老师评语
-“老师评语”中同时包含适当的批评与鼓励。不要输出代码块围栏，不要输出五个标题之外的前言。全文约 350–700 字。"""
+“老师评语”中同时包含适当的批评与鼓励。全文约 350–700 字。"""
+
+REQUIRED_HEADINGS = ("总体判断", "知识薄弱点与加强点", "较上一阶段的进步", "针对性强化学习建议", "老师评语")
 
 
 def _clean_model_text(text: str) -> str:
-    value = str(text or "").strip()
+    value = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    value = re.sub(r"<think>.*?</think>", "", value, flags=re.IGNORECASE | re.DOTALL).strip()
     if value.startswith("```"):
-        value = re.sub(r"^```(?:markdown|md)?\s*\n?", "", value, flags=re.IGNORECASE)
+        value = re.sub(r"^```[^\n]*\n?", "", value, flags=re.IGNORECASE)
         value = re.sub(r"\n?```\s*$", "", value)
+        value = value.strip()
+    start = re.search(r"(?m)^[ \t]*###[ \t]*总体判断[ \t]*$", value)
+    if start:
+        value = value[start.start():]
+    meta = re.search(
+        r"(?mi)^[ \t]*(?:[*_#>`\-]+[ \t]*)?"
+        r"(?:Word[ \t]*Count(?:[ \t]*Check)?|字数(?:检查|统计)|自我检查|Self[-\s]?Check|"
+        r"Revised[ \t]+Draft|Final[ \t]+Draft|Draft|思考过程|Thinking[ \t]+Process)\b",
+        value,
+    )
+    if meta and meta.start() > 0:
+        value = value[:meta.start()]
     return value.strip()
+
+
+def _missing_headings(text: str) -> list[str]:
+    positions: list[tuple[int, str]] = []
+    missing: list[str] = []
+    for title in REQUIRED_HEADINGS:
+        match = re.search(r"(?m)^[ \t]*###[ \t]*" + re.escape(title) + r"[ \t]*$", text)
+        if not match:
+            missing.append(title)
+        else:
+            positions.append((match.start(), title))
+    if missing:
+        return missing
+    ordered = [title for _, title in sorted(positions)]
+    if ordered != list(REQUIRED_HEADINGS):
+        return ["五个固定标题的顺序"]
+    return []
 
 
 def _short(text: Any, limit: int = 300) -> str:
@@ -103,7 +136,7 @@ def _build_prompt(snapshot: dict[str, Any]) -> str:
     else:
         lines.append("- 首次测评，暂无上一阶段数据可供对比；请在“较上一阶段的进步”中明确说明这一点，并说明以本次成绩作为后续基线。")
     lines.append("")
-    lines.append("请按系统要求的五个三级标题输出评价。")
+    lines.append("请直接输出最终评价正文，第一行是“### 总体判断”，严格保留五个三级标题，不要输出思考过程、草稿或字数检查。")
     return "\n".join(lines)
 
 
@@ -135,10 +168,15 @@ def generate_evaluation(conn: sqlite3.Connection, sid: int) -> dict[str, Any]:
         except (TypeError, ValueError):
             configured_max = 1200
         max_tokens = min(1600, max(256, configured_max))
-        content, latency_ms = ai_svc._chat_completion(config, messages, max_tokens=max_tokens)
+        content, latency_ms = ai_svc._chat_completion(
+            config, messages, max_tokens=max_tokens, disable_thinking=True
+        )
         content = _clean_model_text(content)
         if not content:
             raise svc.ApiError("AI 返回了空内容，请检查模型路由后重试")
+        missing = _missing_headings(content)
+        if missing:
+            raise svc.ApiError("AI 评价缺少必要部分：" + "、".join(missing) + "，请重试", 502)
         meta.update({
             "route_id": config.get("route_id"),
             "route_name": config.get("route_name"),

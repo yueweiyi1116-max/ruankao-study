@@ -30,6 +30,7 @@ REPLY = """### 总体判断
 批评：不要只刷题不复盘；鼓励：坚持按计划完成每日练习，会有明显进步。"""
 
 fail_mode = {"on": False}
+reply_mode = {"mode": "normal"}
 requests_log: list[dict] = []
 
 
@@ -47,10 +48,28 @@ class MockEvalAI(BaseHTTPRequestHandler):
         if fail_mode["on"]:
             self._send(502, {"error": {"message": "mock upstream unavailable"}})
             return
+        if reply_mode["mode"] == "reject_kwargs" and "chat_template_kwargs" in payload:
+            self._send(400, {"error": {"message": "Unrecognized request argument supplied: chat_template_kwargs"}})
+            return
+        if reply_mode["mode"] == "reasoning":
+            message = {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "Thinking Process:\n\n1. Analyze the request...\n2. Draft evaluation...",
+            }
+        elif reply_mode["mode"] == "dirty":
+            message = {
+                "role": "assistant",
+                "content": "Thinking Process:\n\nAnalyze the request...\n\n"
+                + REPLY
+                + "\n\n*Word Count Check:* 420\n*Revised Draft:* should not be saved",
+            }
+        else:
+            message = {"role": "assistant", "content": REPLY}
         self._send(200, {
             "id": "mock-eval",
             "model": payload.get("model", "mock-eval"),
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": REPLY}, "finish_reason": "stop"}],
+            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
         })
 
     def _send(self, status: int, obj: dict):
@@ -128,9 +147,32 @@ def main():
         last = requests_log[-1]["payload"]
         user_prompt = last["messages"][-1]["content"]
         system_prompt = last["messages"][0]["content"]
+        ok(last.get("chat_template_kwargs", {}).get("enable_thinking") is False, "评价请求关闭深度思考以获得干净正文")
         ok("知识薄弱点与加强点" in system_prompt and "较上一阶段的进步" in system_prompt, "系统提示要求五个评价部分")
         ok("首次测评" in user_prompt and "错题与薄弱条目" in user_prompt and "E2E 评价归档测试" in user_prompt, "评价提示包含首次基线、薄弱条目与试卷标题")
         ok(svc._archive_row(conn, sid)["evaluation_status"] == "done", "评价状态已持久化到 exam_archives")
+
+        # 输出清洗与思考过程兜底
+        cleaned = evaluation._clean_model_text(
+            "Thinking Process:\n\nAnalyze the request...\n\n" + REPLY + "\n\n*Word Count Check:* 420"
+        )
+        ok(cleaned.startswith("### 总体判断") and "Thinking Process" not in cleaned and "Word Count Check" not in cleaned,
+           "清洗模型思考过程与字数检查")
+        reply_mode["mode"] = "reasoning"
+        reasoning_only = evaluation.generate_evaluation(conn, sid)
+        ok(reasoning_only["evaluation_status"] == "failed" and reasoning_only["archive"]["evaluation_md"] == "",
+           "仅返回思考过程时拒绝保存为评价")
+        ok("思考过程" in reasoning_only["evaluation_error"], "仅思考过程时给出明确失败原因")
+        reply_mode["mode"] = "reject_kwargs"
+        fallback = evaluation.generate_evaluation(conn, sid)
+        ok(fallback["evaluation_status"] == "done", "不支持关闭思考参数的服务自动回退普通请求")
+        reply_mode["mode"] = "dirty"
+        dirty = evaluation.generate_evaluation(conn, sid)
+        ok(dirty["evaluation_status"] == "done" and "Thinking Process" not in dirty["evaluation_md"]
+           and "Word Count Check" not in dirty["evaluation_md"], "不规范的模型输出会被清洗后再保存")
+        reply_mode["mode"] = "normal"
+        normal = evaluation.generate_evaluation(conn, sid)
+        ok(normal["evaluation_status"] == "done", "恢复正常模式后可生成评价")
 
         # 第二场考试应与第一场对比
         s2 = svc.create_session(conn, {"mode": "custom", "question_ids": [qid2], "title": "E2E 评价对比测试"})
