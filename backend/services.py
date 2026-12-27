@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
@@ -35,12 +36,12 @@ TASK_TYPE_LABELS = {
 TASK_STATUSES = {"pending", "completed", "skipped"}
 PLAN_STATUSES = {"active", "completed", "archived"}
 MASTERY_STATUSES = {"not_started", "learning", "mastered"}
-TASK_RULE_KINDS = {"knowledge", "test", "deliverable", "manual"}
-TASK_AUTO_KINDS = {"knowledge", "test", "deliverable"}
+TASK_RULE_KINDS = {"notes", "test", "combo", "manual"}
+TASK_AUTO_KINDS = {"notes", "test", "combo"}
 PHASE_STATUS_LABELS = {
     "pending": "未开始", "active": "进行中", "overdue": "已逾期", "completed": "已完成",
 }
-DEFAULT_PHASE_CRITERIA = {"min_task_pct": 100, "min_avg_score": 60, "require_deliverables": True}
+DEFAULT_PHASE_CRITERIA = {"min_task_pct": 100, "min_avg_score": 60}
 
 
 class ApiError(Exception):
@@ -153,6 +154,8 @@ def list_chapters(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     chapters = [dict(r) for r in conn.execute("SELECT * FROM chapters ORDER BY sort_order, id")]
     for ch in chapters:
         cid = ch["id"]
+        ch["notes_completed"] = bool(ch.get("notes_completed"))
+        ch["notes_completed_at"] = ch.get("notes_completed_at")
         ch["question_count"] = conn.execute(
             "SELECT COUNT(*) c FROM questions WHERE active=1 AND chapter_id=?", (cid,)
         ).fetchone()["c"]
@@ -180,6 +183,27 @@ def list_chapters(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             round(ch["knowledge_mastered"] * 100 / ch["knowledge_count"], 1) if ch["knowledge_count"] else 0
         )
     return chapters
+
+
+def set_chapter_notes(conn: sqlite3.Connection, chapter_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    """用户自主标记某章笔记完成；随后同步所有计划任务与阶段的自动判定。"""
+    row = conn.execute("SELECT id FROM chapters WHERE id=?", (chapter_id,)).fetchone()
+    if not row:
+        raise ApiError("章节不存在", 404)
+    raw = data.get("completed", data.get("notes_completed"))
+    if raw is None:
+        raise ApiError("缺少 completed")
+    completed = bool(raw)
+    conn.execute(
+        "UPDATE chapters SET notes_completed=?, notes_completed_at=? WHERE id=?",
+        (1 if completed else 0, now_ts() if completed else None, chapter_id),
+    )
+    conn.commit()
+    sync_plan_progress(conn)
+    for ch in list_chapters(conn):
+        if int(ch["id"]) == int(chapter_id):
+            return ch
+    raise ApiError("章节不存在", 404)
 
 
 # ---------- 题目 ----------
@@ -1468,6 +1492,7 @@ def _chapter_hints(title: str) -> list[int]:
         ("P0核心章节", [3, 4, 7, 8, 9, 10]),
         ("面向对象、数据库、网络", [7, 9, 10]),
         ("下午题专项", [6, 7, 8, 9]),
+        ("PDC", []),
     ]
     for fragment, ids in special:
         if fragment in text:
@@ -1479,6 +1504,8 @@ def _chapter_hints(title: str) -> list[int]:
         ("系统分析", [12]), ("系统设计", [12]), ("面向对象", [7]),
         ("算法", [8]), ("数据库", [9]), ("网络", [10]),
         ("标准化", [11]), ("知识产权", [11]),
+        ("DFD", [6]), ("数据流图", [6]), ("模块结构图", [6]),
+        ("ER 图", [9]), ("ER图", [9]), ("UML", [7]),
     ]
     for fragment, group in generic:
         if fragment in text:
@@ -1496,49 +1523,92 @@ def _chapter_has_kp(conn: sqlite3.Connection, chapter_id: int | None) -> bool:
     ).fetchone() is not None
 
 
-def _infer_task_rule(conn: sqlite3.Connection, task_type: str, chapter_id: int | None, title: str) -> dict[str, Any]:
-    text = str(title or "")
+def _all_chapter_ids(conn: sqlite3.Connection) -> list[int]:
+    return [int(r["id"]) for r in conn.execute("SELECT id FROM chapters ORDER BY sort_order,id").fetchall()]
+
+
+def _extract_question_target(text: str, default: int) -> int:
+    m = re.search(r"(\d+)\s*(?:题|道)", str(text or ""))
+    if not m:
+        return default
+    return max(1, min(200, max(default, int(m.group(1)))))
+
+
+def _rule_chapters(rule: dict[str, Any]) -> list[int]:
+    raw = rule.get("chapter_ids") or rule.get("chapters") or []
+    if isinstance(raw, str):
+        raw = [x.strip() for x in raw.replace("，", ",").split(",") if x.strip()]
+    if not isinstance(raw, list):
+        return []
+    out: list[int] = []
+    for x in raw:
+        cid = _safe_int(x)
+        if cid and cid not in out:
+            out.append(cid)
+    return out
+
+
+def _infer_task_rule(conn: sqlite3.Connection, task_type: str, chapter_id: int | None, title: str,
+                     description: str = "") -> dict[str, Any]:
+    text = f"{title or ''}\n{description or ''}"
     cid = _safe_int(chapter_id) or None
-    cids = [cid] if cid else _chapter_hints(text)
+    hint_text = text.replace("加密算法", "加密")
+    cids: list[int] = []
+    if cid:
+        cids.append(cid)
+    for hinted in _chapter_hints(hint_text):
+        if hinted not in cids:
+            cids.append(hinted)
+    all_ids = _all_chapter_ids(conn)
+    if any(w in text for w in ("全部章节", "所有章节", "全书", "全科", "错题本回顾", "笔记索引")):
+        cids = all_ids.copy()
+    if any(w in text for w in ("休息调整", "调整睡眠", "考前准备", "检查证件", "调整心态", "心态")):
+        return {"kind": "manual"}
+    if "笔记索引" in text and task_type in ("review", "summary", "deliverable") and not any(k in text for k in ("练习", "测试", "测验", "做题", "刷题")):
+        return {"kind": "notes", "chapter_ids": all_ids}
     if "画图练习" in text or "手绘" in text:
-        return {"kind": "deliverable", "deliverable_required": True}
+        if cids:
+            return {"kind": "combo", "chapter_ids": cids, "min_questions": 5, "min_score_pct": 60.0,
+                    "session_mode": "practice"}
+        return {"kind": "manual"}
     paper_words = ("套卷", "整卷", "全真模拟", "综合模拟", "阶段模拟", "阶段自测", "完整真题", "限时模拟", "冲刺套卷")
-    if task_type == "exam" or any(word in text for word in paper_words):
+    if task_type == "exam" or any(word in text for word in paper_words) or ("模拟" in text and "套" in text):
         need75 = task_type == "exam" or "75题" in text or ("上午" in text and ("模拟" in text or "套卷" in text)) or "综合模拟" in text
+        minq = _extract_question_target(text, 75 if need75 else 15)
         return {
             "kind": "test", "paper_id": None, "require_paper": True,
-            "chapter_ids": cids, "min_questions": 75 if need75 else 10,
+            "chapter_ids": cids, "min_questions": minq,
             "min_score_pct": 60.0, "session_mode": "exam",
-            "deliverable_required": ("错题" in text or "复盘" in text or "周测" in text),
         }
     if task_type in ("study", "knowledge"):
         if cids:
-            return {"kind": "knowledge", "chapter_id": cids[0], "target_mastery_pct": 70}
-        return {"kind": "deliverable", "deliverable_required": True}
+            return {"kind": "combo", "chapter_ids": cids, "min_questions": 5, "min_score_pct": 60.0,
+                    "session_mode": "practice"}
+        return {"kind": "notes", "chapter_ids": all_ids}
     if task_type in ("practice", "quiz"):
-        if task_type == "practice" and not cids and "专项" not in text and "综合" not in text:
-            return {"kind": "deliverable", "deliverable_required": True}
+        if not cids and any(w in text for w in ("梳理", "熟悉", "准备", "启动", "规划", "计划")):
+            return {"kind": "notes", "chapter_ids": all_ids}
+        if not cids:
+            cids = all_ids.copy()
         need15 = "分模块" in text or "综合" in text
-        need10 = task_type == "quiz" or "专项" in text
-        minq = 15 if need15 else (10 if need10 else 5)
+        need10 = task_type == "quiz" or "专项" in text or "真题" in text
+        minq = _extract_question_target(text, 15 if need15 else (10 if need10 else 5))
         return {
             "kind": "test", "paper_id": None, "require_paper": False,
             "chapter_ids": cids, "min_questions": minq, "min_score_pct": 60.0,
             "session_mode": "daily" if task_type == "quiz" else "practice",
-            "deliverable_required": ("复盘" in text or "周测" in text or "整理" in text or "专项" in text or "错题" in text),
         }
-    if ("回炉" in text or "错题重做" in text) and cids:
-        return {
-            "kind": "test", "paper_id": None, "require_paper": False,
-            "chapter_ids": cids, "min_questions": 5, "min_score_pct": 60.0,
-            "session_mode": "practice", "deliverable_required": ("错题" in text or "复盘" in text),
-        }
-    if task_type == "review" and len(cids) == 1 and _chapter_has_kp(conn, cids[0]):
-        return {"kind": "knowledge", "chapter_id": cids[0], "target_mastery_pct": 70}
+    if task_type in ("review", "summary", "deliverable") and cids:
+        base = 15 if len(cids) >= 3 else (10 if len(cids) == 2 else 5)
+        minq = _extract_question_target(text, base)
+        return {"kind": "combo", "chapter_ids": cids, "min_questions": minq, "min_score_pct": 60.0,
+                "session_mode": "practice"}
+    if task_type in ("review", "summary", "deliverable"):
+        return {"kind": "notes", "chapter_ids": all_ids}
     hints = ("交付", "产出", "笔记", "错题", "整理", "复盘", "总结", "清单", "计划", "模板",
              "画图", "作图", "手绘", "绘制", "提纲", "速记", "补漏", "梳理", "专项", "卡片", "索引", "复习")
-    if task_type in ("review", "summary", "deliverable") or any(word in text for word in hints):
-        return {"kind": "deliverable", "deliverable_required": True}
+    if any(word in text for word in hints):
+        return {"kind": "notes", "chapter_ids": all_ids}
     return {"kind": "manual"}
 
 
@@ -1558,33 +1628,22 @@ def _normalize_phase_criteria(raw: Any) -> dict[str, Any]:
     return {
         "min_task_pct": int(_clamp_float(raw.get("min_task_pct", 100), 0, 100, 100)),
         "min_avg_score": round(_clamp_float(raw.get("min_avg_score", 60), 0, 100, 60), 1),
-        "require_deliverables": bool(raw.get("require_deliverables", True)),
     }
 
 
-def _normalize_task_rule(conn: sqlite3.Connection, raw: Any, task_type: str, chapter_id: int | None, title: str) -> dict[str, Any]:
+def _normalize_task_rule(conn: sqlite3.Connection, raw: Any, task_type: str, chapter_id: int | None, title: str,
+                         description: str = "") -> dict[str, Any]:
     if isinstance(raw, str):
         raw = json_loads(raw, {}) if raw.strip() else {}
-    if not isinstance(raw, dict) or not raw.get("kind"):
-        return _infer_task_rule(conn, task_type, chapter_id, title)
+    if not isinstance(raw, dict) or not raw.get("kind") or raw.get("kind") not in TASK_RULE_KINDS or "deliverable_required" in raw:
+        return _infer_task_rule(conn, task_type, chapter_id, title, description)
     kind = str(raw.get("kind"))
-    if kind not in TASK_RULE_KINDS:
-        raise ApiError("无效的完成条件类型")
     if kind == "manual":
         return {"kind": "manual"}
-    if kind == "deliverable":
-        return {"kind": "deliverable", "deliverable_required": True}
-    if kind == "knowledge":
-        cid = _safe_int(raw.get("chapter_id") or chapter_id) or None
-        return {
-            "kind": "knowledge", "chapter_id": cid,
-            "target_mastery_pct": int(_clamp_float(raw.get("target_mastery_pct", 70), 1, 100, 70)),
-            "deliverable_required": bool(raw.get("deliverable_required")),
-        }
     pid = _safe_int(raw.get("paper_id")) or None
     if pid and not conn.execute("SELECT 1 FROM papers WHERE id=?", (pid,)).fetchone():
         raise ApiError("关联套卷不存在", 404)
-    ids = raw.get("chapter_ids")
+    ids = raw.get("chapter_ids") or raw.get("chapters")
     if isinstance(ids, str):
         ids = [x.strip() for x in ids.replace("，", ",").split(",") if x.strip()]
     cids: list[int] = []
@@ -1595,35 +1654,34 @@ def _normalize_task_rule(conn: sqlite3.Connection, raw: Any, task_type: str, cha
                 cids.append(cid)
     if not cids and chapter_id:
         cids = [int(chapter_id)]
+    if not cids:
+        for hinted in _chapter_hints(f"{title}\n{description}".replace("加密算法", "加密")):
+            if hinted not in cids:
+                cids.append(hinted)
+    all_ids = _all_chapter_ids(conn)
+    if not cids and kind == "notes":
+        cids = all_ids.copy()
     mode = str(raw.get("session_mode") or _default_session_mode(task_type))
     if mode not in ("practice", "daily", "exam"):
         mode = _default_session_mode(task_type)
     require_paper = bool(raw.get("require_paper")) and not pid
+    if not cids and kind in ("test", "combo") and not require_paper:
+        cids = all_ids.copy()
     return {
-        "kind": "test", "paper_id": pid, "require_paper": require_paper,
+        "kind": kind, "paper_id": pid, "require_paper": require_paper,
         "chapter_ids": cids,
         "min_questions": int(_clamp_float(raw.get("min_questions", 10), 1, 200, 10)),
         "min_score_pct": round(_clamp_float(raw.get("min_score_pct", 60), 0, 100, 60), 1),
         "session_mode": mode,
-        "deliverable_required": bool(raw.get("deliverable_required")),
     }
 
 
 def _task_rule(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     raw = json_loads(row["rule_json"], {}) if row["rule_json"] else {}
-    if isinstance(raw, dict) and raw.get("kind"):
-        rule = _normalize_task_rule(conn, raw, row["task_type"], row["chapter_id"], row["title"])
-    else:
-        rule = _infer_task_rule(conn, row["task_type"], row["chapter_id"], row["title"])
-    if rule.get("kind") == "knowledge":
-        cid = _safe_int(rule.get("chapter_id") or row["chapter_id"]) or None
-        if not cid or not _chapter_has_kp(conn, cid):
-            return {
-                "kind": "deliverable", "deliverable_required": True,
-                "fallback_of": "knowledge",
-                "fallback_reason": "该章节暂无知识点，先以学习笔记/资料作为交付物；补充知识点后会自动恢复为掌握度判定",
-            }
-    return rule
+    if isinstance(raw, dict) and raw.get("kind") in TASK_RULE_KINDS and "deliverable_required" not in raw:
+        return _normalize_task_rule(conn, raw, row["task_type"], row["chapter_id"], row["title"],
+                                    str(row["description"] or ""))
+    return _infer_task_rule(conn, row["task_type"], row["chapter_id"], row["title"], str(row["description"] or ""))
 
 
 def _deliverable_for_task(conn: sqlite3.Connection, task_id: int) -> dict[str, Any] | None:
@@ -1639,40 +1697,35 @@ def _mode_filter(mode: str) -> str:
     return "AND s.mode IN ('practice','custom','wrong','review')"
 
 
-def _knowledge_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlite3.Row) -> dict[str, Any]:
-    cid = _safe_int(rule.get("chapter_id") or row["chapter_id"]) or None
-    target = int(_clamp_float(rule.get("target_mastery_pct", 70), 1, 100, 70))
-    if not cid:
-        return {
-            "code": "knowledge", "label": "知识学习", "text": f"掌握本章 ≥{target}% 知识点",
-            "met": False, "blocked": True, "ratio": 0.0, "chapter_id": None, "chapter_name": "",
-            "target": target, "mastered": 0, "total": 0, "learning": 0,
-            "detail": "尚未关联章节，请先编辑任务选择章节",
-        }
-    ch = conn.execute("SELECT name FROM chapters WHERE id=?", (cid,)).fetchone()
-    ch_name = ch["name"] if ch else f"章节 {cid}"
-    counts = conn.execute(
-        "SELECT COUNT(*) total, COALESCE(SUM(CASE WHEN mastery_status='mastered' THEN 1 ELSE 0 END),0) mastered, "
-        "COALESCE(SUM(CASE WHEN mastery_status='learning' THEN 1 ELSE 0 END),0) learning "
-        "FROM knowledge_points WHERE chapter_id=? AND archived=0", (cid,)
-    ).fetchone()
-    total = int(counts["total"] or 0)
-    mastered = int(counts["mastered"] or 0)
-    learning = int(counts["learning"] or 0)
-    if total == 0:
-        return {
-            "code": "knowledge", "label": "知识学习", "text": f"掌握「{ch_name}」≥{target}% 知识点",
-            "met": False, "blocked": True, "ratio": 0.0, "chapter_id": cid, "chapter_name": ch_name,
-            "target": target, "mastered": 0, "total": 0, "learning": 0,
-            "detail": "本章暂无知识点，请先在「知识点」页补充本章笔记/知识点",
-        }
-    ratio = min(1.0, (mastered * 100.0 / total) / target) if target > 0 else 0.0
-    met = mastered * 100 >= total * target
+def _notes_requirement(conn: sqlite3.Connection, cids: list[int], row: sqlite3.Row | None = None) -> dict[str, Any]:
+    rows = []
+    if cids:
+        marks = ",".join("?" for _ in cids)
+        rows = conn.execute(
+            f"SELECT id,name,sort_order,notes_completed,notes_completed_at FROM chapters WHERE id IN ({marks})",
+            cids,
+        ).fetchall()
+        rows = sorted(rows, key=lambda r: (int(r["sort_order"] or 0), int(r["id"])))
+    items = [{
+        "chapter_id": int(r["id"]), "name": str(r["name"] or ""),
+        "completed": bool(r["notes_completed"]), "completed_at": r["notes_completed_at"],
+        "href": f"#/knowledge?chapter={int(r['id'])}",
+    } for r in rows]
+    total = len(items)
+    done = sum(1 for it in items if it["completed"])
+    blocked = total == 0
+    met = total > 0 and done == total
+    names = "、".join(it["name"] for it in items)
+    if blocked:
+        text = "完成关联章节的学习笔记"
+        detail = "尚未关联有效章节，请先编辑任务选择章节"
+    else:
+        text = f"完成学习笔记：{names}" if total <= 3 else f"完成 {total} 个章节的学习笔记"
+        detail = f"已勾选 {done}/{total} 章笔记" + (f"：{names}" if total <= 3 else "")
     return {
-        "code": "knowledge", "label": "知识学习", "text": f"掌握「{ch_name}」≥{target}% 知识点",
-        "met": met, "blocked": False, "ratio": ratio, "chapter_id": cid, "chapter_name": ch_name,
-        "target": target, "mastered": mastered, "total": total, "learning": learning,
-        "detail": f"已掌握 {mastered}/{total} 个 · 学习中 {learning} 个（目标 ≥{target}%）",
+        "code": "notes", "label": "学习笔记", "text": text,
+        "met": met, "blocked": blocked, "ratio": round(done / total, 3) if total else 0.0,
+        "detail": detail, "items": items, "completed_count": done, "total_count": total,
     }
 
 
@@ -1683,10 +1736,7 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
     adjusted = False
     mode = str(rule.get("session_mode") or "practice")
     pid = _safe_int(rule.get("paper_id")) or None
-    cids = rule.get("chapter_ids") or []
-    if not isinstance(cids, list):
-        cids = []
-    cids = [int(x) for x in cids if _safe_int(x)]
+    cids = _rule_chapters(rule)
     if not cids and row["chapter_id"] and not rule.get("require_paper"):
         cids = [int(row["chapter_id"])]
     require_paper = bool(rule.get("require_paper")) and not pid
@@ -1762,18 +1812,22 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
             available = int(conn.execute(
                 f"SELECT COUNT(*) c FROM questions WHERE active=1 AND chapter_id IN ({marks})", cids
             ).fetchone()["c"] or 0)
-            if available > 0 and minq > available:
-                minq, adjusted = available, True
-            rows = conn.execute(
-                "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,"
-                "COUNT(DISTINCT sq.question_id) matched_count, COALESCE(SUM(a.score),0) earned, "
-                "COALESCE(SUM(a.max_score),0) max_score "
-                "FROM quiz_sessions s JOIN session_questions sq ON sq.session_id=s.id "
-                "JOIN questions q ON q.id=sq.question_id "
-                "JOIN attempts a ON a.session_id=s.id AND a.question_id=sq.question_id "
-                "WHERE s.status='completed' AND q.chapter_id IN (" + marks + ") " + _mode_filter(mode) + " "
-                "GROUP BY s.id HAVING matched_count >= ?", tuple(cids) + (minq,)
-            ).fetchall()
+            if available == 0:
+                blocked, reason = True, "关联章节暂无可用题目，请先补充题库"
+                rows = []
+            else:
+                if minq > available:
+                    minq, adjusted = available, True
+                rows = conn.execute(
+                    "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,"
+                    "COUNT(DISTINCT sq.question_id) matched_count, COALESCE(SUM(a.score),0) earned, "
+                    "COALESCE(SUM(a.max_score),0) max_score "
+                    "FROM quiz_sessions s JOIN session_questions sq ON sq.session_id=s.id "
+                    "JOIN questions q ON q.id=sq.question_id "
+                    "JOIN attempts a ON a.session_id=s.id AND a.question_id=sq.question_id "
+                    "WHERE s.status='completed' AND q.chapter_id IN (" + marks + ") " + _mode_filter(mode) + " "
+                    "GROUP BY s.id HAVING matched_count >= ?", tuple(cids) + (minq,)
+                ).fetchall()
             candidates = []
             for s in rows:
                 pct = pct_of(s)
@@ -1820,44 +1874,21 @@ def _evaluate_task_rule(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[s
     kind = str(rule.get("kind") or "manual")
     reqs: list[dict[str, Any]] = []
     test_info: dict[str, Any] | None = None
-    if kind == "knowledge":
-        reqs.append(_knowledge_requirement(conn, rule, row))
-    elif kind == "test":
+    if kind == "notes":
+        reqs.append(_notes_requirement(conn, _rule_chapters(rule), row))
+    elif kind in ("test", "combo"):
+        if kind == "combo":
+            reqs.append(_notes_requirement(conn, _rule_chapters(rule), row))
         req, test_info = _test_requirement(conn, rule, row)
+        if kind == "combo":
+            req["label"] = "章节测试"
         reqs.append(req)
-    elif kind == "deliverable":
-        d = _deliverable_for_task(conn, row["id"])
-        content = str((d or {}).get("content") or "").strip()
-        link = str((d or {}).get("link") or "").strip()
-        met = bool(content or link)
-        preview = content[:120] + ("…" if len(content) > 120 else "")
-        fallback = rule.get("fallback_of") == "knowledge"
-        reqs.append({
-            "code": "deliverable", "label": "学习交付物" if fallback else "交付物",
-            "text": "提交本任务的学习笔记/资料链接（该章节暂无知识点）" if fallback else "提交本次任务的交付物（内容或链接）",
-            "met": met, "blocked": False, "ratio": 1.0 if met else 0.0,
-            "detail": f"已提交：{preview or link}" if met else (
-                "该章节暂无知识点，可先阅读教材并写下笔记或总结；提交后自动完成，补充知识点后会自动切换为掌握度判定"
-                if fallback else "尚未提交：写下本次学习产出（笔记/错题清单/总结）或粘贴链接"
-            ),
-        })
     else:
         met = row["status"] == "completed"
         reqs.append({
             "code": "manual", "label": "手动确认", "text": "确认该项任务已完成",
             "met": met, "blocked": False, "ratio": 1.0 if met else 0.0,
             "detail": "手动确认后勾选完成" if not met else "已完成",
-        })
-    if rule.get("deliverable_required") and kind in ("knowledge", "test"):
-        d = _deliverable_for_task(conn, row["id"])
-        content = str((d or {}).get("content") or "").strip()
-        link = str((d or {}).get("link") or "").strip()
-        met = bool(content or link)
-        preview = content[:120] + ("…" if len(content) > 120 else "")
-        reqs.append({
-            "code": "deliverable", "label": "交付物", "text": "提交本次任务的交付物（内容或链接）",
-            "met": met, "blocked": False, "ratio": 1.0 if met else 0.0,
-            "detail": f"已提交：{preview or link}" if met else "尚未提交：写下本次学习产出（笔记/错题清单/总结）或粘贴链接",
         })
     met_count = sum(1 for r in reqs if r["met"])
     percent = round(sum(float(r.get("ratio", 0)) for r in reqs) * 100 / len(reqs), 1) if reqs else 0.0
@@ -1874,10 +1905,13 @@ def _evaluate_task_rule(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[s
 def _task_links(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any], ev: dict[str, Any]) -> list[dict[str, Any]]:
     links: list[dict[str, Any]] = []
     codes = {r["code"] for r in ev["requirements"]}
-    if "knowledge" in codes:
-        cid = _safe_int(rule.get("chapter_id") or row["chapter_id"]) or None
-        if cid:
-            links.append({"label": "去学习本章知识点", "href": f"#/knowledge?chapter={cid}", "kind": "knowledge"})
+    notes_req = next((r for r in ev["requirements"] if r.get("code") == "notes"), None)
+    if "notes" in codes and notes_req:
+        for item in notes_req.get("items", []):
+            links.append({
+                "label": f"学习笔记 · {item['name']}", "href": f"#/knowledge?chapter={item['chapter_id']}",
+                "kind": "notes", "chapter_id": item["chapter_id"],
+            })
     if "test" in codes:
         tinfo = ev.get("test") or {}
         if tinfo.get("paper_id"):
@@ -1885,9 +1919,17 @@ def _task_links(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any]
         elif tinfo.get("require_paper") and tinfo.get("blocked"):
             links.append({"label": "去套卷库看看", "href": "#/papers", "kind": "test"})
         else:
-            cids = tinfo.get("chapter_ids") or []
+            cids = [int(x) for x in (tinfo.get("chapter_ids") or []) if _safe_int(x)]
             if cids:
-                links.append({"label": "去章节练习", "href": f"#/questions?chapter={cids[0]}", "kind": "test"})
+                marks = ",".join("?" for _ in cids)
+                ch_rows = {int(r["id"]): str(r["name"]) for r in conn.execute(
+                    f"SELECT id,name FROM chapters WHERE id IN ({marks})", cids
+                ).fetchall()}
+                for cid in cids:
+                    links.append({
+                        "label": f"章节练习 · {ch_rows.get(cid, f'章节 {cid}')}",
+                        "href": f"#/questions?chapter={cid}", "kind": "test", "chapter_id": cid,
+                    })
     links.append({"label": "打开任务详情", "href": "#task", "kind": "detail"})
     return links
 
@@ -1902,8 +1944,13 @@ def _task_dict(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any] 
     if ev is None:
         ev = _evaluate_task_rule(conn, row, rule)
     d["rule"] = rule
-    d["completed"] = d.get("status") == "completed" or ev["met"]
-    d["status"] = "completed" if ev["met"] else d.get("status", "pending")
+    kind = str(rule.get("kind") or "manual")
+    if kind == "manual":
+        d["completed"] = d.get("status") == "completed"
+        d["status"] = "completed" if d["completed"] else ("skipped" if d.get("status") == "skipped" else "pending")
+    else:
+        d["completed"] = ev["met"]
+        d["status"] = "completed" if ev["met"] else ("skipped" if d.get("status") == "skipped" else "pending")
     d["type_label"] = TASK_TYPE_LABELS.get(d.get("task_type", ""), d.get("task_type", ""))
     d["requirements"] = ev["requirements"]
     d["rule_status"] = ev["status"]
@@ -1912,6 +1959,8 @@ def _task_dict(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any] 
     d["test_info"] = ev.get("test")
     d["links"] = _task_links(conn, row, rule, ev)
     d["deliverable"] = _deliverable_for_task(conn, row["id"])
+    d["note"] = ((d["deliverable"] or {}).get("content") or "")
+    d["note_link"] = ((d["deliverable"] or {}).get("link") or "")
     return d
 
 
@@ -1925,13 +1974,18 @@ def _summarize_phase(phase: Any, tasks: list[dict[str, Any]]) -> dict[str, Any]:
     scores = [float(t["test_info"]["best"]["score_pct"]) for t in test_tasks
               if isinstance(t.get("test_info"), dict) and t["test_info"].get("best")]
     avg = round(sum(scores) / len(scores), 1) if scores else None
-    deliverable_total = sum(1 for t in tasks if any(r["code"] == "deliverable" for r in t.get("requirements", [])))
-    deliverable_done = sum(
-        1 for t in tasks for r in t.get("requirements", []) if r["code"] == "deliverable" and r["met"]
-    )
+    notes_map: dict[int, bool] = {}
+    for t in tasks:
+        for req in t.get("requirements", []):
+            if req.get("code") == "notes":
+                for item in req.get("items", []):
+                    cid = int(item.get("chapter_id") or 0)
+                    if cid:
+                        notes_map[cid] = bool(item.get("completed"))
+    notes_total = len(notes_map)
+    notes_done = sum(1 for v in notes_map.values() if v)
     tests_ok = (not test_tasks) or (len(scores) == len(test_tasks) and avg is not None and avg >= criteria["min_avg_score"])
-    deliv_ok = (not criteria["require_deliverables"]) or deliverable_done >= deliverable_total
-    gate_met = bool(total > 0 and task_pct >= criteria["min_task_pct"] and tests_ok and deliv_ok)
+    gate_met = bool(total > 0 and task_pct >= criteria["min_task_pct"] and tests_ok)
     today = _today()
     start_date = str(p.get("start_date") or "")
     end_date = str(p.get("end_date") or "")
@@ -1949,17 +2003,17 @@ def _summarize_phase(phase: Any, tasks: list[dict[str, Any]]) -> dict[str, Any]:
     p["progress"] = task_pct
     p["test_count"] = len(test_tasks)
     p["test_avg"] = avg
-    p["deliverable_total"] = deliverable_total
-    p["deliverable_done"] = deliverable_done
+    p["notes_total"] = notes_total
+    p["notes_done"] = notes_done
     p["gate_met"] = gate_met
     p["status"] = status
     p["status_label"] = PHASE_STATUS_LABELS.get(status, status)
     p["completed_at"] = p.get("completed_at") if gate_met else None
     parts = [f"任务 {done}/{total}"]
+    if notes_total:
+        parts.append(f"学习笔记 {notes_done}/{notes_total} 章")
     if test_tasks:
         parts.append(f"测试均分 {'—' if avg is None else str(avg) + '%'}（目标 ≥{criteria['min_avg_score']}%）")
-    if deliverable_total:
-        parts.append(f"交付物 {deliverable_done}/{deliverable_total}")
     p["requirement_summary"] = " · ".join(parts)
     return p
 
@@ -1968,14 +2022,16 @@ def _backfill_plan_rules(conn: sqlite3.Connection) -> None:
     changed = False
     for row in conn.execute("SELECT * FROM plan_tasks").fetchall():
         raw = json_loads(row["rule_json"], {}) if row["rule_json"] else {}
-        if not isinstance(raw, dict) or not raw.get("kind"):
-            rule = _infer_task_rule(conn, row["task_type"], row["chapter_id"], row["title"])
+        rule = _normalize_task_rule(conn, raw, row["task_type"], row["chapter_id"], row["title"],
+                                    str(row["description"] or ""))
+        if rule != raw:
             conn.execute("UPDATE plan_tasks SET rule_json=? WHERE id=?", (json_dumps(rule), row["id"]))
             changed = True
     for row in conn.execute("SELECT * FROM study_phases").fetchall():
         raw = json_loads(row["criteria_json"], {}) if row["criteria_json"] else {}
-        if not isinstance(raw, dict) or not raw:
-            conn.execute("UPDATE study_phases SET criteria_json=? WHERE id=?", (json_dumps(DEFAULT_PHASE_CRITERIA), row["id"]))
+        criteria = _normalize_phase_criteria(raw)
+        if criteria != raw:
+            conn.execute("UPDATE study_phases SET criteria_json=? WHERE id=?", (json_dumps(criteria), row["id"]))
             changed = True
     if changed:
         conn.commit()
@@ -2023,6 +2079,27 @@ def sync_plan_progress(conn: sqlite3.Connection, plan_id: int | None = None) -> 
                     (summary["status"], new_criteria, new_completed, ph["id"]),
                 )
                 changed += 1
+        # 阶段门禁全部通过后，计划自动判定完成；若后续取消勾选/成绩不再达标则自动回到进行中
+        if phases:
+            phase_statuses = [r["status"] for r in conn.execute(
+                "SELECT status FROM study_phases WHERE plan_id=?", (pl["id"],)
+            ).fetchall()]
+            plan_done = bool(phase_statuses) and all(s == "completed" for s in phase_statuses)
+        else:
+            total = int(conn.execute("SELECT COUNT(*) c FROM plan_tasks WHERE plan_id=?", (pl["id"],)).fetchone()["c"] or 0)
+            done = int(conn.execute(
+                "SELECT COUNT(*) c FROM plan_tasks WHERE plan_id=? AND status='completed'", (pl["id"],)
+            ).fetchone()["c"] or 0)
+            plan_done = total > 0 and done == total
+        new_plan_status = pl["status"]
+        if plan_done:
+            new_plan_status = "completed"
+        elif pl["status"] == "completed":
+            new_plan_status = "active"
+        if new_plan_status != pl["status"]:
+            conn.execute("UPDATE study_plans SET status=?, updated_at=? WHERE id=?",
+                         (new_plan_status, now_ts(), pl["id"]))
+            changed += 1
     if changed:
         conn.commit()
     return changed
@@ -2113,7 +2190,7 @@ def _insert_task(conn: sqlite3.Connection, plan_id: int, phase_id: int | None, t
     due = str(task.get("due_date") or task_date)
     task_type = str(task.get("task_type") or "study")
     chapter_id = _safe_int(task.get("chapter_id")) or None
-    rule = _normalize_task_rule(conn, task.get("rule"), task_type, chapter_id, title)
+    rule = _normalize_task_rule(conn, task.get("rule"), task_type, chapter_id, title, str(task.get("description") or ""))
     cur = conn.execute(
         "INSERT INTO plan_tasks(plan_id,phase_id,uid,title,description,task_date,due_date,task_type,chapter_id,priority,"
         "estimated_minutes,status,sort_order,source,created_at,updated_at,rule_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -2197,6 +2274,7 @@ def update_task(conn: sqlite3.Connection, task_id: int, data: dict[str, Any]) ->
         new_rule = _normalize_task_rule(
             conn, raw_rule, str(proposed.get("task_type") or "study"),
             _safe_int(proposed.get("chapter_id")) or None, str(proposed.get("title") or ""),
+            str(proposed.get("description") or ""),
         )
         fields["rule_json"] = json_dumps(new_rule)
     else:
@@ -2303,15 +2381,16 @@ def save_task_deliverable(conn: sqlite3.Connection, task_id: int, data: dict[str
         raise ApiError("任务不存在", 404)
     content = str(data.get("content") or "").strip()
     link = str(data.get("link") or "").strip()
-    if not content and not link:
-        raise ApiError("请填写交付物内容或链接")
     if len(content) > 20000:
-        raise ApiError("交付物内容过长（最多 20000 字）")
+        raise ApiError("备注内容过长（最多 20000 字）")
     if len(link) > 2000:
         raise ApiError("链接过长")
     ts = now_ts()
     existing = conn.execute("SELECT id FROM task_deliverables WHERE task_id=?", (task_id,)).fetchone()
-    if existing:
+    if not content and not link:
+        if existing:
+            conn.execute("DELETE FROM task_deliverables WHERE task_id=?", (task_id,))
+    elif existing:
         conn.execute(
             "UPDATE task_deliverables SET content=?,link=?,updated_at=? WHERE task_id=?",
             (content, link, ts, task_id),
@@ -2326,14 +2405,15 @@ def save_task_deliverable(conn: sqlite3.Connection, task_id: int, data: dict[str
     return get_task(conn, task_id)
 
 
-def start_task_test(conn: sqlite3.Connection, task_id: int) -> dict[str, Any]:
+def start_task_test(conn: sqlite3.Connection, task_id: int, data: dict[str, Any] | None = None) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM plan_tasks WHERE id=?", (task_id,)).fetchone()
     if not row:
         raise ApiError("任务不存在", 404)
+    data = data if isinstance(data, dict) else {}
     sync_plan_progress(conn, row["plan_id"])
     row = conn.execute("SELECT * FROM plan_tasks WHERE id=?", (task_id,)).fetchone()
     rule = _task_rule(conn, row)
-    if rule.get("kind") != "test":
+    if rule.get("kind") not in ("test", "combo"):
         raise ApiError("该任务不是测试任务")
     ev = _evaluate_task_rule(conn, row, rule)
     info = ev.get("test") or {}
@@ -2344,11 +2424,16 @@ def start_task_test(conn: sqlite3.Connection, task_id: int) -> dict[str, Any]:
     if pid:
         payload["paper_id"] = pid
     else:
-        cids = info.get("chapter_ids") or ([row["chapter_id"]] if row["chapter_id"] else [])
+        cids = [int(x) for x in (info.get("chapter_ids") or []) if _safe_int(x)]
+        if not cids and row["chapter_id"]:
+            cids = [int(row["chapter_id"])]
         if not cids:
             raise ApiError("请先为任务设置套卷或章节范围")
+        focus_cid = _safe_int(data.get("chapter_id")) or None
+        if focus_cid and focus_cid in cids:
+            cids = [focus_cid]
         payload["mode"] = rule.get("session_mode") or "practice"
-        payload["count"] = int(rule.get("min_questions") or 5)
+        payload["count"] = int(info.get("min_questions") or rule.get("min_questions") or 5)
         payload["chapter_ids"] = cids
     return create_session(conn, payload)
 

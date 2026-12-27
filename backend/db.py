@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS chapters (
     priority TEXT NOT NULL DEFAULT 'P1',
     weight TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
-    sort_order INTEGER NOT NULL
+    sort_order INTEGER NOT NULL,
+    notes_completed INTEGER NOT NULL DEFAULT 0,
+    notes_completed_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS documents (
@@ -341,6 +343,12 @@ def init_db(db_path: Path | str | None = None) -> None:
         task_cols = {row["name"] for row in conn.execute("PRAGMA table_info(plan_tasks)")}
         if "rule_json" not in task_cols:
             conn.execute("ALTER TABLE plan_tasks ADD COLUMN rule_json TEXT NOT NULL DEFAULT '{}'")
+        # 章节笔记由用户手动标记完成；测试与计划自动联动。
+        chapter_cols = {row["name"] for row in conn.execute("PRAGMA table_info(chapters)")}
+        if "notes_completed" not in chapter_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN notes_completed INTEGER NOT NULL DEFAULT 0")
+        if "notes_completed_at" not in chapter_cols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN notes_completed_at TEXT")
         session_cols = {row["name"] for row in conn.execute("PRAGMA table_info(quiz_sessions)")}
         if "task_id" not in session_cols:
             conn.execute("ALTER TABLE quiz_sessions ADD COLUMN task_id INTEGER REFERENCES plan_tasks(id) ON DELETE SET NULL")

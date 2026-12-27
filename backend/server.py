@@ -70,6 +70,8 @@ def route_api(method: str, path: str, query: dict[str, str], body: Any, conn) ->
         return 200, svc.get_stats(conn), None
     if method == "GET" and head == "chapters":
         return 200, {"items": svc.list_chapters(conn)}, None
+    if head == "chapters" and len(rest) == 2 and rest[0].isdigit() and rest[1] == "notes" and method in {"PUT", "PATCH", "POST"}:
+        return 200, svc.set_chapter_notes(conn, _int(rest[0]), body if isinstance(body, dict) else {}), None
 
     if head == "settings":
         if method == "GET":
@@ -213,8 +215,8 @@ def route_api(method: str, path: str, query: dict[str, str], body: Any, conn) ->
                 return 200, svc.delete_task(conn, tid), None
         if len(rest) == 2:
             if rest[1] in ("test", "start-test") and method == "POST":
-                return 201, svc.start_task_test(conn, tid), None
-            if rest[1] in ("deliverable", "deliverables"):
+                return 201, svc.start_task_test(conn, tid, body if isinstance(body, dict) else {}), None
+            if rest[1] in ("deliverable", "deliverables", "note", "notes"):
                 if method == "GET":
                     return 200, svc.get_task(conn, tid), None
                 if method in {"PUT", "POST", "PATCH"}:

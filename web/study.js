@@ -22,7 +22,7 @@ const TASK_TYPE_LABEL = { study: '学习', knowledge: '知识学习', practice: 
 const TASK_STATUS_LABEL = { pending: '待完成', completed: '已完成', skipped: '已跳过' };
 const TASK_PRIORITY_LABEL = { P0: 'P0 · 最高优先', P1: 'P1 · 重要', P2: 'P2 · 一般', high: '高优先级', normal: '普通', low: '低优先级' };
 const PRIORITY_ORDER = { P0: 0, high: 0, P1: 1, normal: 1, P2: 2, low: 2 };
-const PLAN_RULE_KIND_LABEL = { knowledge: '知识学习', test: '测试达标', deliverable: '交付物', manual: '手动确认' };
+const PLAN_RULE_KIND_LABEL = { notes: '学习笔记完成', test: '测试达标', combo: '笔记 + 测试', manual: '手动确认' };
 const PHASE_STATUS_LABEL = { pending: '未开始', active: '进行中', overdue: '已逾期', completed: '已完成' };
 function historyStatusBadge(status) {
   if (status === 'completed') return '<span class="badge green">已完成</span>';
@@ -51,12 +51,34 @@ function findPhase(planId, phaseId) {
    ========================================================= */
 async function renderKnowledge(seq, query) {
   if (query && query.chapter) state.kpFilters.chapter_id = String(query.chapter);
+  try {
+    const chaptersRes = await api('/api/chapters');
+    if (!isCurrent(seq)) return;
+    state.chapters = chaptersRes.items || state.chapters || [];
+  } catch (e) { /* keep cached chapters */ }
   const f = state.kpFilters;
   setHeader('知识点', '知识点与学习笔记', `<button class="btn primary sm" data-action="new-knowledge">新建知识点</button>`);
   const chapterOptions = chapterSelectOptions(f.chapter_id, '全部章节');
   const statusOptions = `<option value="">全部状态</option>` + Object.entries(MASTERY_LABEL).map(([k, v]) =>
     `<option value="${k}" ${f.status === k ? 'selected' : ''}>${v}</option>`).join('');
+  const chapters = state.chapters || [];
+  const notesDone = chapters.filter((c) => c.notes_completed).length;
+  const notesPanel = `<div class="card card-pad notes-panel" style="margin-bottom:14px">
+    <div class="section-title" style="margin:0 0 8px">
+      <h2 style="font-size:16px">章节学习笔记</h2>
+      <span class="sub">已完成 ${notesDone}/${chapters.length} 章 · 勾选后自动计入计划任务</span>
+    </div>
+    <div class="notes-grid">${chapters.map((c) => `
+      <label class="notes-item ${c.notes_completed ? 'done' : ''}">
+        <input type="checkbox" class="chapter-note-check" data-chapter-id="${c.id}" ${c.notes_completed ? 'checked' : ''}>
+        <span class="notes-item-main">
+          <span class="notes-item-name">${esc(c.name)}</span>
+          <span class="tiny muted">${Number(c.note_count) || 0} 篇笔记 · ${Number(c.knowledge_count) || 0} 知识点 · ${Number(c.question_count) || 0} 题</span>
+        </span>
+      </label>`).join('')}</div>
+  </div>`;
   viewEl().innerHTML = `
+    ${notesPanel}
     <div class="card card-pad" style="margin-bottom:14px">
       <div class="filter-bar" style="margin-bottom:0">
         <input class="input" id="kpSearch" placeholder="搜索标题、摘要或正文关键词…" value="${esc(f.search || '')}">
@@ -75,6 +97,22 @@ async function renderKnowledge(seq, query) {
   $('#kpSearch').addEventListener('input', debounce(onChange, 320));
   $('#kpChapter').addEventListener('change', onChange);
   $('#kpStatus').addEventListener('change', onChange);
+  $$('.chapter-note-check', viewEl()).forEach((cb) => cb.addEventListener('change', async () => {
+    const cid = Number(cb.dataset.chapterId);
+    const completed = cb.checked;
+    cb.disabled = true;
+    try {
+      await api(`/api/chapters/${cid}/notes`, { method: 'PUT', body: { completed } });
+      const ch = (state.chapters || []).find((c) => Number(c.id) === cid);
+      if (ch) ch.notes_completed = completed;
+      toast(completed ? '已标记该章笔记完成' : '已取消该章笔记完成');
+      await resolveRoute();
+    } catch (err) {
+      cb.checked = !completed;
+      cb.disabled = false;
+      toast(err.message, 'error');
+    }
+  }));
   await loadKnowledgeResults(seq);
 }
 async function loadKnowledgeResults(seq) {
@@ -362,7 +400,7 @@ async function renderPlans(seq) {
       const phaseBadge = ph.status === 'completed' ? 'green' : ph.status === 'overdue' ? 'orange' : ph.status === 'active' ? 'teal' : 'gray';
       const criteriaBits = [`任务完成率 ≥${criteria.min_task_pct ?? 100}%`];
       if (ph.test_count) criteriaBits.push(`测试均分 ≥${criteria.min_avg_score ?? 60}%`);
-      if (ph.deliverable_total && criteria.require_deliverables !== false) criteriaBits.push('交付物全部提交');
+      if (ph.notes_total) criteriaBits.push(`章节笔记 ${ph.notes_completed || 0}/${ph.notes_total}`);
       return `<details class="phase" data-phase-id="${ph.id}" ${state.openPhases.has(Number(ph.id)) ? 'open' : ''}>
         <summary>
           <div class="phase-left">
@@ -440,8 +478,13 @@ function taskRequirementsHtml(t) {
   return `<div class="task-req-list">${reqs.map((r) => `
     <div class="task-req ${r.met ? 'met' : r.blocked ? 'blocked' : ''}">
       <span class="task-req-mark">${r.met ? '✓' : r.blocked ? '!' : '○'}</span>
-      <span class="task-req-text"><b>${esc(r.label || '')}</b>：${esc(r.text || '')}<span class="task-req-detail">${esc(r.detail || '')}</span></span>
+      <span class="task-req-text"><b>${esc(r.label || '')}</b>：${esc(r.text || '')}${taskReqItemsHtml(r)}<span class="task-req-detail">${esc(r.detail || '')}</span></span>
     </div>`).join('')}</div>`;
+}
+function taskReqItemsHtml(r) {
+  const items = Array.isArray(r.items) ? r.items : [];
+  if (r.code !== 'notes' || !items.length) return '';
+  return `<span class="task-req-items">${items.map((it) => `<span class="task-req-chip ${it.completed ? 'met' : ''}">${it.completed ? '✓' : '○'} ${esc(it.name || '')}${it.href ? ` <a href="${esc(it.href)}" data-close-on-nav="1">查看笔记</a>` : ''}</span>`).join('')}</span>`;
 }
 function taskProgressHtml(t) {
   const pg = t.progress || {};
@@ -454,10 +497,10 @@ function taskLinkButtons(t, includeStart = true) {
     if (l.kind === 'detail') continue;
     html += `<a class="btn ghost sm" href="${esc(l.href)}">${esc(l.label)}</a>`;
   }
-  if (includeStart && t.rule && t.rule.kind === 'test' && t.test_info && t.test_info.can_start) {
+  if (includeStart && t.rule && ['test', 'combo'].includes(t.rule.kind) && t.test_info && t.test_info.can_start) {
     html += `<button class="btn primary sm" data-action="start-task-test" data-id="${t.id}">开始测试</button>`;
   }
-  html += `<button class="btn soft sm" data-action="open-task" data-id="${t.id}">详情 / 交付物</button>`;
+  html += `<button class="btn soft sm" data-action="open-task" data-id="${t.id}">详情 / 备注</button>`;
   return html;
 }
 function taskRowHtml(t) {
@@ -478,6 +521,7 @@ function taskRowHtml(t) {
       <div class="task-meta">${meta.join('')}</div>
       ${taskProgressHtml(t)}
       ${taskRequirementsHtml(t)}
+      ${t.note ? `<div class="task-note-preview">备注：${esc(t.note)}</div>` : ''}
       <div class="task-links">${taskLinkButtons(t)}</div>
     </div>
     <div class="btn-row">
@@ -538,7 +582,7 @@ function openPhaseForm(planId, phaseId = null) {
   const phase = phaseId ? findPhase(planId, phaseId) : null;
   if (!plan) { toast('未找到所属计划', 'error'); return; }
   const isEdit = !!phase;
-  const criteria = phase?.criteria || { min_task_pct: 100, min_avg_score: 60, require_deliverables: true };
+  const criteria = phase?.criteria || { min_task_pct: 100, min_avg_score: 60 };
   openModal(isEdit ? '编辑阶段' : '添加阶段', `
     <form id="phase-form" data-plan-id="${plan.id}" data-phase-id="${isEdit ? phase.id : ''}">
       <div class="form-grid">
@@ -548,9 +592,8 @@ function openPhaseForm(planId, phaseId = null) {
         <div class="field span-2"><label>阶段目标</label><textarea class="textarea" id="phase-goal" rows="3" placeholder="这个阶段要完成什么…">${esc(phase?.goal || '')}</textarea></div>
         <div class="field"><label>最少任务完成率（%）</label><input class="input" type="number" min="0" max="100" id="phase-min-task" value="${Number(criteria.min_task_pct ?? 100)}"></div>
         <div class="field"><label>测试均分目标（%）</label><input class="input" type="number" min="0" max="100" id="phase-min-score" value="${Number(criteria.min_avg_score ?? 60)}"></div>
-        <div class="field span-2"><label class="check-inline"><input type="checkbox" id="phase-require-deliv" ${criteria.require_deliverables !== false ? 'checked' : ''}> 阶段内全部交付物必须提交</label></div>
       </div>
-      <div class="grade-hint" style="margin-top:8px">阶段只有在任务完成率、关联测试成绩和交付物都达标后才会自动完成；阶段完成不依赖手动勾选。</div>
+      <div class="grade-hint" style="margin-top:8px">阶段按任务完成率与关联测试均分自动判定；笔记或测试达标后任务会自动勾选，阶段不依赖手动确认。</div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>取消</button>
         <button type="submit" class="btn primary">${isEdit ? '保存阶段' : '添加阶段'}</button>
@@ -568,7 +611,6 @@ async function submitPhaseForm(form) {
     criteria: {
       min_task_pct: Number($('#phase-min-task').value || 100),
       min_avg_score: Number($('#phase-min-score').value || 60),
-      require_deliverables: $('#phase-require-deliv').checked,
     },
   };
   try {
@@ -619,7 +661,7 @@ async function openTaskForm(planId, phaseId = '', task = null) {
         <div class="field"><label>所属阶段</label><select class="select" id="task-phase">${phaseOptions}</select></div>
         ${statusField}
       </div>
-      <div class="grade-hint" style="margin-top:8px">完成任务条件会根据任务类型、标题与章节自动生成；任务详情里可以改为知识学习、测试达标、交付物或手动确认，并设置达标分数。</div>
+      <div class="grade-hint" style="margin-top:8px">完成任务条件会根据任务类型、标题与章节自动生成；任务详情里可以改为学习笔记完成、测试达标、笔记 + 测试或手动确认。</div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>取消</button>
         <button type="submit" class="btn primary">${isEdit ? '保存任务' : '添加任务'}</button>
@@ -685,9 +727,7 @@ async function openTaskDetail(taskId) {
   }
   const rule = task.rule || { kind: 'manual' };
   const kind = rule.kind || 'manual';
-  const deliverable = task.deliverable || {};
-  const reqs = task.requirements || [];
-  const hasDeliverable = reqs.some((r) => r.code === 'deliverable');
+  const note = task.deliverable || {};
   const kindOpts = Object.entries(PLAN_RULE_KIND_LABEL).map(([k, v]) =>
     `<option value="${k}" ${kind === k ? 'selected' : ''}>${v}</option>`).join('');
   const modeOpts = Object.entries({ practice: '章节练习 / 错题 / 自定义', daily: '日测 / 周测', exam: '模拟 / 真题套卷' }).map(([k, v]) =>
@@ -697,6 +737,8 @@ async function openTaskDetail(taskId) {
   const selectedCids = new Set((rule.chapter_ids || []).map(Number));
   const chapterChecks = state.chapters.map((c) =>
     `<label class="check-inline rule-chapter-item"><input type="checkbox" class="rule-chapter" value="${c.id}" ${selectedCids.has(Number(c.id)) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('');
+  const showChapters = ['notes', 'test', 'combo'].includes(kind);
+  const showTest = ['test', 'combo'].includes(kind);
   const html = `
     <div class="task-detail-top">
       <div class="task-detail-title">${esc(task.title)}</div>
@@ -709,21 +751,24 @@ async function openTaskDetail(taskId) {
       ${taskProgressHtml(task)}
       ${taskRequirementsHtml(task)}
       <div class="task-links">${taskLinkButtons(task, false)}</div>
+      <div class="task-detail-hint">自动判定：章节学习笔记在“知识点”页逐章勾选完成；测试在交卷并达到条件后自动计入；笔记和测试都达标后任务会自动完成，无需额外提交交付物。${kind === 'manual' ? ' 当前任务设置为手动确认。' : ''}</div>
     </div>
-    ${hasDeliverable ? `<form id="task-deliverable-form" data-task-id="${task.id}" class="task-detail-section">
-      <h4>提交交付物</h4>
-      <div class="field"><label>学习产出 / 复盘内容</label><textarea class="textarea" id="deliverable-content" rows="4" placeholder="写下本次任务的产出：笔记摘要、错题清单、复盘总结、绘图步骤或代码…">${esc(deliverable.content || '')}</textarea></div>
-      <div class="field"><label>相关链接（可选）</label><input class="input" id="deliverable-link" value="${esc(deliverable.link || '')}" placeholder="例如本地文件路径、题库链接或 https://..."></div>
-      <div class="btn-row"><button class="btn primary sm" type="submit">保存交付物</button><span class="tiny muted">保存后自动重新判定任务和阶段</span></div>
-    </form>` : ''}
+    <form id="task-note-form" data-task-id="${task.id}" class="task-detail-section">
+      <h4>任务备注 <span class="tiny muted">可选 · 不影响自动判定</span></h4>
+      <div class="field"><label>学习记录 / 备注</label><textarea class="textarea" id="task-note-content" rows="3" placeholder="记录学习心得、疑问或补充说明…">${esc(note.content || '')}</textarea></div>
+      <div class="field"><label>参考链接（可选）</label><input class="input" id="task-note-link" value="${esc(note.link || '')}" placeholder="例如学习笔记路径、题库链接或 https://..."></div>
+      <div class="btn-row"><button class="btn soft sm" type="submit">保存备注</button><span class="tiny muted">备注只供自己查看，不需要作为交付物</span></div>
+    </form>
     <details class="task-rule-box">
-      <summary>调整完成条件（高级）</summary>
+      <summary>调整自动完成条件（高级）</summary>
       <form id="task-rule-form" data-task-id="${task.id}">
         <div class="form-grid">
           <div class="field"><label>完成条件类型</label><select class="select" id="rule-kind">${kindOpts}</select></div>
-          <div class="field" data-rule-group="knowledge"><label>知识点掌握率目标（%）</label><input class="input" type="number" min="1" max="100" id="rule-knowledge-pct" value="${Number(rule.target_mastery_pct || 70)}"></div>
         </div>
-        <div data-rule-group="test">
+        <div data-rule-group="chapters" ${showChapters ? '' : 'style="display:none"'}>
+          <div class="rule-chapters"><span class="tiny muted">选择本任务要求完成的章节笔记与测试范围；不选时按任务所属章节处理</span><div>${chapterChecks}</div></div>
+        </div>
+        <div data-rule-group="test" ${showTest ? '' : 'style="display:none"'}>
           <div class="form-grid" style="margin-top:10px">
             <div class="field"><label>最少完成题数</label><input class="input" type="number" min="1" max="200" id="rule-min-questions" value="${Number(rule.min_questions || 10)}"></div>
             <div class="field"><label>最低得分率（%）</label><input class="input" type="number" min="0" max="100" id="rule-min-score" value="${Number(rule.min_score_pct ?? 60)}"></div>
@@ -731,21 +776,22 @@ async function openTaskDetail(taskId) {
             <div class="field"><label>指定套卷（可选）</label><select class="select" id="rule-paper">${paperOpts}</select></div>
           </div>
           <label class="check-inline" style="margin-top:8px"><input type="checkbox" id="rule-require-paper" ${rule.require_paper ? 'checked' : ''}> 必须完成一张套卷（未指定时自动选最大套卷）</label>
-          <div class="rule-chapters"><span class="tiny muted">参与判定的章节（未选套卷时生效）</span><div>${chapterChecks}</div></div>
         </div>
-        <label class="check-inline" data-rule-group="deliverable-toggle" style="margin-top:8px"><input type="checkbox" id="rule-deliverable" ${rule.deliverable_required ? 'checked' : ''}> 同时要求提交交付物</label>
+        <div class="grade-hint" style="margin-top:8px">笔记：在“知识点”页逐章勾选完成；测试：任意一次满足条件即达标，以最佳成绩为准；笔记 + 测试：两个条件都达标才会自动勾选。取消勾选笔记后，任务会自动恢复为未完成。</div>
         <div class="modal-actions"><button type="button" class="btn" data-close-modal>取消</button><button type="submit" class="btn primary">保存完成条件</button></div>
       </form>
     </details>`;
   openModal(`任务详情 · ${task.title}`, html, { wide: true });
+  $$('[data-close-on-nav]', modalRoot).forEach((a) => a.addEventListener('click', () => closeModal(true)));
   const kindSel = $('#rule-kind');
   if (kindSel) {
     const sync = () => {
       const cur = kindSel.value;
       $$('[data-rule-group]').forEach((node) => {
         const group = node.dataset.ruleGroup;
-        let show = group === cur;
-        if (group === 'deliverable-toggle') show = cur === 'knowledge' || cur === 'test';
+        let show = false;
+        if (group === 'chapters') show = cur === 'notes' || cur === 'test' || cur === 'combo';
+        if (group === 'test') show = cur === 'test' || cur === 'combo';
         node.style.display = show ? '' : 'none';
       });
     };
@@ -754,17 +800,13 @@ async function openTaskDetail(taskId) {
   }
 }
 
-async function submitTaskDeliverableForm(form) {
+async function submitTaskNoteForm(form) {
   const id = Number(form.dataset.taskId);
-  const content = $('#deliverable-content').value.trim();
-  const link = $('#deliverable-link').value.trim();
-  if (!content && !link) {
-    toast('请填写交付物内容或链接', 'error');
-    return;
-  }
+  const content = $('#task-note-content').value.trim();
+  const link = $('#task-note-link').value.trim();
   try {
-    await api(`/api/tasks/${id}/deliverable`, { method: 'PUT', body: { content, link } });
-    toast('交付物已保存，进度已重新判定');
+    await api(`/api/tasks/${id}/note`, { method: 'PUT', body: { content, link } });
+    toast('备注已保存');
     closeModal(true);
     await resolveRoute();
     await openTaskDetail(id);
@@ -775,24 +817,21 @@ async function submitTaskRuleForm(form) {
   const id = Number(form.dataset.taskId);
   const kind = $('#rule-kind').value;
   const rule = { kind };
-  if (kind === 'knowledge') {
-    rule.target_mastery_pct = Number($('#rule-knowledge-pct').value || 70);
-    rule.deliverable_required = $('#rule-deliverable')?.checked || false;
-  } else if (kind === 'test') {
+  const cids = $$('#task-rule-form .rule-chapter:checked').map((el) => Number(el.value));
+  if (kind === 'notes') {
+    rule.chapter_ids = cids;
+  } else if (kind === 'test' || kind === 'combo') {
     rule.min_questions = Number($('#rule-min-questions').value || 10);
     rule.min_score_pct = Number($('#rule-min-score').value || 60);
     rule.session_mode = $('#rule-mode').value;
     const paperVal = $('#rule-paper').value;
     rule.paper_id = paperVal ? Number(paperVal) : null;
     rule.require_paper = $('#rule-require-paper').checked;
-    rule.chapter_ids = $$('#task-rule-form .rule-chapter:checked').map((el) => Number(el.value));
-    rule.deliverable_required = $('#rule-deliverable')?.checked || false;
-  } else if (kind === 'deliverable') {
-    rule.deliverable_required = true;
+    rule.chapter_ids = cids;
   }
   try {
     await api(`/api/tasks/${id}`, { method: 'PUT', body: { rule } });
-    toast('完成条件已更新');
+    toast('完成条件已更新，任务已重新判定');
     closeModal(true);
     await resolveRoute();
     await openTaskDetail(id);
@@ -1301,7 +1340,7 @@ async function handleSubmit(e) {
     else if (id === 'plan-form') await submitPlanForm(form);
     else if (id === 'phase-form') await submitPhaseForm(form);
     else if (id === 'task-form') await submitTaskForm(form);
-    else if (id === 'task-deliverable-form') await submitTaskDeliverableForm(form);
+    else if (id === 'task-note-form') await submitTaskNoteForm(form);
     else if (id === 'task-rule-form') await submitTaskRuleForm(form);
     else if (id === 'settings-form') await submitSettingsForm(form);
     else if (id === 'ai-settings-form') await submitAiSettingsForm(form);
@@ -1327,6 +1366,7 @@ function initShell() {
   document.addEventListener('click', async (e) => {
     const target = e.target instanceof Element ? e.target : null;
     if (!target) return;
+    if (target.closest('[data-close-on-nav]')) { closeModal(true); return; }
     if (target.closest('[data-close-modal]')) { closeModal(); return; }
     if (target.matches('.modal-backdrop')) { closeModal(); return; }
     const el = target.closest('[data-action]');

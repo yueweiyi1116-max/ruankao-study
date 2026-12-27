@@ -444,8 +444,8 @@ function dashboardTaskHtml(t, compact = false) {
       ${reqs ? `<div class="task-mini-req">${esc(reqs)}</div>` : ''}
       <div class="task-mini-actions">
         ${showLinks.map((l) => `<a class="btn ghost sm" href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}
-        ${t.rule && t.rule.kind === 'test' && t.test_info && t.test_info.can_start ? `<button class="btn primary sm" data-action="start-task-test" data-id="${t.id}">开始测试</button>` : ''}
-        <button class="btn soft sm" data-action="open-task" data-id="${t.id}">查看详情 / 交付物</button>
+        ${t.rule && ['test', 'combo'].includes(t.rule.kind) && t.test_info && t.test_info.can_start ? `<button class="btn primary sm" data-action="start-task-test" data-id="${t.id}">开始测试</button>` : ''}
+        <button class="btn soft sm" data-action="open-task" data-id="${t.id}">查看详情 / 备注</button>
       </div>
     </div>
   </div>`;

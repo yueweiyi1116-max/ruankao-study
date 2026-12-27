@@ -300,7 +300,7 @@ try {
   await clickInCard('.plan-card', 'E2E 临时计划', '[data-action="new-task"]');
   await waitFor(`document.querySelector('#task-form')`, '新建任务表单');
   await setVal('#task-title', 'E2E 临时任务');
-  await setVal('#task-desc', '计划管理链路验证');
+  await setVal('#task-desc', '休息调整：计划管理链路验证（手动确认任务）');
   await ev(`document.querySelector('#task-form').requestSubmit()`);
   await waitFor(`!document.querySelector('#modalRoot .modal') && document.querySelector('#view').innerText.includes('E2E 临时任务')`, '任务保存');
   await toastContains('任务已添加');
