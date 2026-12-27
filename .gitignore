@@ -1,0 +1,43 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Runtime data: personal study records, SQLite databases, backups, logs
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+data/backups/
+data/*.log
+data/*.err.log
+*.log
+*.bak
+
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Temporary files and browser automation profiles
+.tmp/
+*.tmp
+.e2e/edge-profile*/
+.e2e/tmp/
+.e2e/.tmp/
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local exports / backups
+exports/
+*.zip
+*.7z

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>软考学习台 · 软件设计师</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-mark">软</div>
+        <div>
+          <div class="brand-name">软考学习台</div>
+          <div class="brand-sub">软件设计师 · 备考工作台</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <div class="nav-group-label">学习</div>
+        <a class="nav-item" href="#/dashboard" data-nav="dashboard">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4v9Zm0 7h6v-5H4v5Zm10 0h6V11h-6v9Zm0-16v5h6V4h-6Z"/></svg>
+          <span>备考概览</span>
+        </a>
+        <a class="nav-item" href="#/papers" data-nav="papers">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6V3Zm8 1.5V8h3.5M9 12h7M9 15h7M9 18h4"/></svg>
+          <span>套卷测验</span>
+        </a>
+        <a class="nav-item" href="#/questions" data-nav="questions">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5v-16Zm0 0v16M8 7.5h8M8 11h6"/></svg>
+          <span>题库管理</span>
+        </a>
+        <a class="nav-item" href="#/wrong" data-nav="wrong">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.8 19h18.4L12 3Zm0 6v4.5M12 16.5v.2"/></svg>
+          <span>错题本</span>
+          <span class="nav-badge" id="navWrongBadge" hidden></span>
+        </a>
+        <a class="nav-item" href="#/knowledge" data-nav="knowledge">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C9.8 5 6.9 4.5 4 5v13.5c2.9-.5 5.8 0 8 1.5 2.2-1.5 5.1-2 8-1.5V5c-2.9-.5-5.8 0-8 1.5Zm0 0V20"/></svg>
+          <span>知识点</span>
+        </a>
+        <a class="nav-item" href="#/documents" data-nav="documents">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5V3Zm3 5h8M8 12h8M8 16h5"/></svg>
+          <span>学习资料</span>
+        </a>
+        <a class="nav-item" href="#/ai" data-nav="ai">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4C7 4 3 7.4 3 11.6c0 2.3 1.2 4.3 3.1 5.7L5.3 20l3.3-1.6c1.1.3 2.2.4 3.4.4 5 0 9-3.4 9-7.6S17 4 12 4Zm-4 6.5h8M8 13.5h5"/></svg>
+          <span>AI 答疑</span>
+        </a>
+        <div class="nav-group-label">规划</div>
+        <a class="nav-item" href="#/plans" data-nav="plans">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10M2.5 6h.2M2.5 12h.2M2.5 18h.2"/></svg>
+          <span>学习计划</span>
+        </a>
+        <a class="nav-item" href="#/history" data-nav="history">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M4 12a8 8 0 1 0 2.3-5.6L4 8.5M4 4v4.5h4.5"/></svg>
+          <span>答题记录</span>
+        </a>
+        <a class="nav-item" href="#/settings" data-nav="settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7.4-3.5a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.1-1.2L14.5 3h-5l-.3 2.6a7.6 7.6 0 0 0-2.1 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.1 1.2l.3 2.6h5l.3-2.6a7.6 7.6 0 0 0 2.1-1.2l2.4 1 2-3.4-2-1.6c.06-.4.1-.8.1-1.2Z"/></svg>
+          <span>设置与数据</span>
+        </a>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="countdown-card">
+          <div class="countdown-label">距 2027 上半年考试</div>
+          <div class="countdown-value"><span id="sideCountdown">—</span><small> 天</small></div>
+          <div class="countdown-note" id="sideExamDate"></div>
+        </div>
+        <div class="sidebar-caption">本地 SQLite · 数据只保存在此电脑</div>
+      </div>
+    </aside>
+
+    <div class="nav-overlay" id="navOverlay"></div>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn menu-btn" id="menuBtn" aria-label="打开菜单">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+          <div>
+            <div class="eyebrow" id="pageEyebrow">备考概览</div>
+            <h1 id="pageTitle">今天，稳步向前</h1>
+          </div>
+        </div>
+        <div class="topbar-actions" id="pageActions"></div>
+      </header>
+      <section class="view" id="view" aria-live="polite">
+        <div class="loading"><span class="spinner"></span> 正在加载学习数据…</div>
+      </section>
+    </main>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div class="toast-root" id="toastRoot" aria-live="polite"></div>
+
+  <script src="/core.js"></script>
+  <script src="/ai.js"></script>
+  <script src="/practice.js"></script>
+  <script src="/study.js"></script>
+</body>
+</html>
