@@ -10,7 +10,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from e2e_config import DB_PATH, ROOT
+
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -95,7 +96,7 @@ def main():
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="study-eval-"))
     tmp_db = tmp_dir / "study.db"
-    shutil.copy2(ROOT / "data" / "study.db", tmp_db)
+    shutil.copy2(DB_PATH, tmp_db)
     dbm.init_db(tmp_db)
     conn = dbm.connect(tmp_db)
     try:

@@ -2,11 +2,16 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const BASE = 'http://127.0.0.1:8765';
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const ROOT = path.resolve('E:\\deepseek-workspace\\searcher\\软考学习系统');
-const PROFILE = path.join(ROOT, '.e2e', 'confirm-profile');
-const PORT = 9335;
+import {
+  BASE, BROWSER, DB_PATH, E2E_DIR, ROOT, SHOTS_DIR, cdpPort, profileDir, requireBrowser,
+} from './config.mjs';
+
+const EDGE = requireBrowser();
+const E2E = E2E_DIR;
+const PROFILE = profileDir('submit-confirm');
+const DOCS = SHOTS_DIR;
+const PORT = await cdpPort(9335);
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const assert = (cond, msg) => { if (!cond) throw new Error('断言失败：' + msg); };
 const log = (s) => console.log(`[CONFIRM] ${s}`);

@@ -4,10 +4,11 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from e2e_config import DB_PATH, ROOT
+
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -24,12 +25,31 @@ def ok(cond: bool, msg: str):
 def main():
     tmp_dir = Path(tempfile.mkdtemp(prefix="study-wrong-due-"))
     tmp_db = tmp_dir / "study.db"
-    shutil.copy2(ROOT / "data" / "study.db", tmp_db)
+    shutil.copy2(DB_PATH, tmp_db)
     dbm.init_db(tmp_db)
     conn = dbm.connect(tmp_db)
     try:
         today = svc._today()
         tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+        # fixture-only 库可能没有预置错题：自建/调整一条今日到期错题，后续断言保持原口径验证。
+        pending_row = conn.execute(
+            "SELECT question_id FROM wrong_book WHERE status!='mastered' ORDER BY question_id LIMIT 1"
+        ).fetchone()
+        if pending_row is None:
+            first_q = conn.execute("SELECT id FROM questions ORDER BY id LIMIT 1").fetchone()
+            ok(first_q is not None, "测试库中有可用的题目")
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            conn.execute(
+                "INSERT INTO wrong_book(question_id,reason,status,added_at,updated_at,next_review_at,source) "
+                "VALUES(?,?, 'pending',?,?,?, 'manual')",
+                (int(first_q["id"]), "E2E 自建到期错题", now, now, f"{today}T01:00:00+08:00"),
+            )
+            pending_row = {"question_id": first_q["id"]}
+        conn.execute(
+            "UPDATE wrong_book SET next_review_at=? WHERE question_id=? AND status!='mastered'",
+            (f"{today}T01:00:00+08:00", int(pending_row["question_id"])),
+        )
+        conn.commit()
         base = svc.list_wrong_book(conn, {})
         ok("due_date" in base and base["due_date"] == today, "错题本按本地自然日计算到期")
         ok(base["due"] == svc._due_wrong_count(conn, today), "错题本统计的到期数与统一口径一致")
@@ -77,6 +97,18 @@ def main():
         conn.execute("DELETE FROM quiz_sessions WHERE id=?", (all_pending["id"],))
         conn.commit()
 
+        # fixture 基线当天不一定恰好有错题回炉任务；在隔离临时库中自建一个今日 review 任务，
+        # 验证仪表盘会为它生成今日到期错题快速链接（不依赖历史生产数据）。
+        plans = svc.list_plans(conn, {})
+        base_plan = next(p for p in plans["items"] if p["title"].startswith("软件设计师"))
+        svc.add_task(conn, int(base_plan["id"]), {
+            "phase_id": int(base_plan["phases"][0]["id"]),
+            "title": "今日错题回炉（E2E 自建）",
+            "task_type": "review",
+            "task_date": today,
+            "due_date": today,
+            "rule": {"kind": "wrong"},
+        })
         dash = svc.get_dashboard(conn)
         ok(dash["due_wrong_count"] == due["count"], "首页今日到期错题数与错题本一致")
         linked = [t for t in dash["today_tasks"] if any(l.get("kind") == "wrong_due" for l in (t.get("links") or []))]

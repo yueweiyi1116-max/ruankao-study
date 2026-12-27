@@ -2,13 +2,15 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const BASE = 'http://127.0.0.1:8765';
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const ROOT = path.resolve('E:\\deepseek-workspace\\searcher\\软考学习系统');
-const E2E = path.join(ROOT, '.e2e');
-const PROFILE = path.join(E2E, 'edge-profile-wrong-due');
-const DOCS = path.join(ROOT, 'docs');
-const CDP_PORT = 9356;
+import {
+  BASE, BROWSER, DB_PATH, E2E_DIR, ROOT, SHOTS_DIR, cdpPort, profileDir, requireBrowser,
+} from './config.mjs';
+
+const EDGE = requireBrowser();
+const E2E = E2E_DIR;
+const PROFILE = profileDir('round-16-wrong-due');
+const DOCS = SHOTS_DIR;
+const CDP_PORT = await cdpPort(9356);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (s) => console.log(`[WRONG-DUE-E2E] ${s}`);
@@ -18,6 +20,9 @@ let ws;
 let edgeProc;
 let browserClosed = false;
 let createdSessionId = null;
+let seededWrongQid = null;
+let createdTaskId = null;
+const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
 const problems = [];
 
 function apiCall(pathname, { method = 'GET', body } = {}) {
@@ -49,8 +54,45 @@ try {
   await fs.mkdir(DOCS, { recursive: true });
   await fs.rm(PROFILE, { recursive: true, force: true });
 
-  const dash = await apiCall('/api/dashboard');
-  const reviewTask = (dash.today_tasks || []).find((t) => (t.links || []).some((l) => l.kind === 'wrong_due'));
+  let dash = await apiCall('/api/dashboard');
+  let reviewTask = (dash.today_tasks || []).find((t) => (t.links || []).some((l) => l.kind === 'wrong_due'));
+  // fixture 新库可能既没有到期错题，也没有今日错题回炉任务；用 API 自建并在结束时清理。
+  if (!(Number(dash.due_wrong_count) > 0)) {
+    const qlist = await apiCall('/api/questions?page_size=100&question_type=single');
+    const candidate = (qlist.items || []).find((q) => q.in_wrong_book === false && q.active !== false && Array.isArray(q.answer) && q.answer.length === 1);
+    assert(candidate, 'fixture 库缺少可用于到期回炉的单选题');
+    seededWrongQid = Number(candidate.id);
+    await apiCall('/api/wrong-book', { method: 'POST', body: { question_id: seededWrongQid, reason: 'E2E 临时到期错题' } });
+    // 新加入错题的首次复习默认排在明天；重置为待到期待办，使其计入“今日到期”。
+    await apiCall(`/api/wrong-book/${seededWrongQid}`, { method: 'PUT', body: { reset: true } });
+    dash = await apiCall('/api/dashboard');
+    reviewTask = (dash.today_tasks || []).find((t) => (t.links || []).some((l) => l.kind === 'wrong_due'));
+  }
+  if (!reviewTask) {
+    const plans = await apiCall('/api/plans');
+    assert(plans.items?.length, '缺少学习计划，无法自建今日错题回炉任务');
+    const planId = plans.items[0].id;
+    const title = '错题回炉（E2E 自建）';
+    const plan = await apiCall(`/api/plans/${planId}/tasks`, {
+      method: 'POST',
+      body: {
+        title,
+        description: '用于验证今日到期错题回炉入口，测试后自动删除。',
+        task_date: today,
+        due_date: today,
+        task_type: 'review',
+        priority: 'P2',
+        estimated_minutes: 5,
+        rule: { kind: 'wrong' },
+      },
+    });
+    const tempTask = (plan.tasks || []).filter((t) => t.title === title).at(-1);
+    assert(tempTask, '自建今日错题回炉任务失败');
+    createdTaskId = Number(tempTask.id);
+    log('已自建今日错题回炉任务 #' + createdTaskId + '，临时到期错题 #' + seededWrongQid);
+    dash = await apiCall('/api/dashboard');
+    reviewTask = (dash.today_tasks || []).find((t) => Number(t.id) === createdTaskId);
+  }
   assert(reviewTask, '今日首页缺少错题回炉任务');
   const dueLink = reviewTask.links.find((l) => l.kind === 'wrong_due');
   const dueCount = Number(dash.due_wrong_count);
@@ -192,6 +234,12 @@ try {
 } finally {
   if (createdSessionId) {
     try { await apiCall(`/api/sessions/${createdSessionId}`, { method: 'DELETE' }); log(`已清理测试会话 ${createdSessionId}`); } catch (e) { console.error('清理会话失败：' + e.message); }
+  }
+  if (seededWrongQid) {
+    try { await apiCall(`/api/wrong-book/${seededWrongQid}`, { method: 'DELETE' }); log(`已清理临时错题 ${seededWrongQid}`); } catch (e) { console.error('清理临时错题失败：' + e.message); }
+  }
+  if (createdTaskId) {
+    try { await apiCall(`/api/tasks/${createdTaskId}`, { method: 'DELETE' }); log(`已清理自建任务 ${createdTaskId}`); } catch (e) { console.error('清理自建任务失败：' + e.message); }
   }
   await closeBrowser();
 }

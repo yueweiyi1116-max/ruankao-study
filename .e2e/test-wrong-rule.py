@@ -4,10 +4,11 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from e2e_config import DB_PATH, ROOT
+
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -25,13 +26,26 @@ def main():
     tmp_dir = Path(tempfile.mkdtemp(prefix="study-wrong-rule-"))
     tmp_db = tmp_dir / "study.db"
     try:
-        shutil.copy2(ROOT / "data" / "study.db", tmp_db)
+        shutil.copy2(DB_PATH, tmp_db)
         dbm.init_db(tmp_db)
         conn = dbm.connect(tmp_db)
         try:
             today = date.today().isoformat()
             tomorrow = (date.today() + timedelta(days=1)).isoformat()
             day_after = (date.today() + timedelta(days=2)).isoformat()
+            # fixture-only 库可能没有错题：自建一条待复习错题，保留后续全部规则断言。
+            if conn.execute(
+                "SELECT 1 FROM wrong_book WHERE status!='mastered' LIMIT 1"
+            ).fetchone() is None:
+                first_q = conn.execute("SELECT id FROM questions ORDER BY id LIMIT 1").fetchone()
+                ok(first_q is not None, "测试库中有可用的题目")
+                now = datetime.now().astimezone().isoformat(timespec="seconds")
+                conn.execute(
+                    "INSERT INTO wrong_book(question_id,reason,status,added_at,updated_at,next_review_at,source) "
+                    "VALUES(?,?, 'pending',?,?,?, 'manual')",
+                    (int(first_q["id"]), "E2E 自建错题", now, now, f"{tomorrow}T09:00:00"),
+                )
+                conn.commit()
             qrow = conn.execute(
                 "SELECT question_id FROM wrong_book WHERE status!='mastered' ORDER BY question_id LIMIT 1"
             ).fetchone()

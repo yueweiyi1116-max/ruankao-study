@@ -3,13 +3,16 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const BASE = 'http://127.0.0.1:8765';
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const ROOT = path.resolve('E:\\deepseek-workspace\\searcher\\软考学习系统');
-const E2E = path.join(ROOT, '.e2e');
-const PROFILE = path.join(E2E, 'edge-profile-ai');
-const DOCS = path.join(ROOT, 'docs');
-const CDP_PORT = 9335;
+import {
+  BASE, BROWSER, DB_PATH, E2E_DIR, ROOT, SHOTS_DIR, cdpPort, profileDir, requireBrowser,
+} from './config.mjs';
+
+const EDGE = requireBrowser();
+const E2E = E2E_DIR;
+const PROFILE = profileDir('round-03-ai');
+const DOCS = SHOTS_DIR;
+const CDP_PORT = await cdpPort(9335);
+
 const SECRET = 'e2e-ui-secret-456';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -68,6 +71,7 @@ log('mock AI: ' + MOCK_BASE);
 let originalSettings = null;
 const createdConversations = [];
 const baselineConversationIds = new Set();
+let seededWrongQid = null;
 let ws;
 let edgeProc;
 let browserClosed = false;
@@ -77,7 +81,8 @@ async function closeBrowser() {
   if (browserClosed) return;
   browserClosed = true;
   try { if (ws && ws.readyState === 1) ws.close(); } catch {}
-  try { if (edgeProc?.pid) spawnSync('taskkill', ['/PID', String(edgeProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch {}
+  try { if (process.platform === 'win32' && edgeProc?.pid) spawnSync('taskkill', ['/PID', String(edgeProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch {}
+  try { edgeProc?.kill(); } catch {}
   await sleep(700);
   try { await fs.rm(PROFILE, { recursive: true, force: true }); } catch {}
 }
@@ -91,6 +96,14 @@ try {
   const baselineConvs = (await api('/api/ai/conversations')).items || [];
   for (const c of baselineConvs) baselineConversationIds.add(c.id);
   log('基线会话数：' + baselineConvs.length);
+  // 全新 fixture 库默认没有错题；本脚本需要一道错题验证“问 AI”入口，测试结束清理。
+  const wrongBefore = await api('/api/wrong-book');
+  if (!(wrongBefore.items || []).length) {
+    const qlist = (await api('/api/questions?page_size=1&question_type=single')).items || [];
+    assert(qlist.length > 0, 'fixture 库缺少可用于错题 AI 入口的单选题');
+    seededWrongQid = Number(qlist[0].id);
+    await api('/api/wrong-book', 'POST', { question_id: seededWrongQid, reason: 'E2E 临时错题（AI 入口验证）' });
+  }
 
   edgeProc = spawn(EDGE, [
     '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check',
@@ -452,6 +465,12 @@ try {
       if (!res.ok && res.status !== 404) console.error('清理会话失败：' + cid + ' ' + res.status);
     }
   } catch (e) { console.error('清理测试会话失败：' + e.message); }
+  if (seededWrongQid) {
+    try {
+      const res = await fetch(`${BASE}/api/wrong-book/${seededWrongQid}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) console.error('清理临时错题失败：' + seededWrongQid + ' ' + res.status);
+    } catch (e) { console.error('清理临时错题失败：' + e.message); }
+  }
   try { mock.close(); } catch {}
   log('清理完成');
 }

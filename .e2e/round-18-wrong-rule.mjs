@@ -2,13 +2,16 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const BASE = 'http://127.0.0.1:8765';
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const ROOT = path.resolve('E:\\deepseek-workspace\\searcher\\软考学习系统');
-const E2E = path.join(ROOT, '.e2e');
-const PROFILE = path.join(E2E, 'edge-profile-round18');
-const DOCS = path.join(ROOT, 'docs');
-const CDP_PORT = 9358;
+import {
+  BASE, BROWSER, DB_PATH, E2E_DIR, ROOT, SHOTS_DIR, cdpPort, profileDir, requireBrowser,
+} from './config.mjs';
+
+const EDGE = requireBrowser();
+const E2E = E2E_DIR;
+const PROFILE = profileDir('round-18-wrong-rule');
+const DOCS = SHOTS_DIR;
+const CDP_PORT = await cdpPort(9358);
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (s) => console.log(`[ROUND18-E2E] ${s}`);
 const assert = (cond, msg) => { if (!cond) throw new Error('断言失败：' + msg); };
@@ -16,10 +19,18 @@ const assert = (cond, msg) => { if (!cond) throw new Error('断言失败：' + m
 let ws;
 let edgeProc;
 const problems = [];
+let createdTaskId = null;
+const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
 
-async function apiCall(pathname) {
-  const res = await fetch(BASE + pathname);
+async function apiCall(pathname, { method = 'GET', body, ok404 = false } = {}) {
+  const init = { method, headers: {} };
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(BASE + pathname, init);
   const data = await res.json().catch(() => ({}));
+  if (ok404 && res.status === 404) return data;
   if (!res.ok) throw new Error(`GET ${pathname} -> HTTP ${res.status}: ${data?.error || 'unknown'}`);
   return data;
 }
@@ -37,9 +48,29 @@ try {
 
   const plans = await apiCall('/api/plans');
   assert(plans.items?.length, '缺少学习计划');
-  const plan = await apiCall(`/api/plans/${plans.items[0].id}`);
-  const task = (plan.tasks || []).find((t) => t.rule?.kind === 'wrong');
-  assert(task, '计划中未找到 wrong 规则的错题回炉任务');
+  const planId = plans.items[0].id;
+  let plan = await apiCall(`/api/plans/${planId}`);
+  let task = (plan.tasks || []).find((t) => t.rule?.kind === 'wrong');
+  if (!task) {
+    // fixture 新库的计划不一定预置 wrong 规则任务；用 API 自建一条当日错题回炉任务。
+    plan = await apiCall(`/api/plans/${planId}/tasks`, {
+      method: 'POST',
+      body: {
+        title: '错题回炉（E2E 自建）',
+        description: '用于验证错题回炉任务的自动达标状态与详情，测试后自动删除。',
+        task_date: today,
+        due_date: today,
+        task_type: 'review',
+        priority: 'P2',
+        estimated_minutes: 5,
+        rule: { kind: 'wrong' },
+      },
+    });
+    task = (plan.tasks || []).filter((t) => t.rule?.kind === 'wrong' && t.title === '错题回炉（E2E 自建）').at(-1);
+    assert(task, '自建 wrong 规则的错题回炉任务失败');
+    createdTaskId = Number(task.id);
+    log('已自建错题回炉任务 #' + createdTaskId);
+  }
   assert(task.completed === true, '当前到期错题已清空，错题回炉任务应已自动完成');
   const req = (task.requirements || [])[0] || {};
   assert(req.code === 'wrong' && req.met === true && Number(req.due_count) === 0, '任务条件应为到期错题已清空');
@@ -157,4 +188,7 @@ try {
   assert(!problems.length, '浏览器出现异常：' + problems.join(' | '));
 } finally {
   await closeBrowser();
+  if (createdTaskId) {
+    try { await apiCall(`/api/tasks/${createdTaskId}`, { method: 'DELETE', ok404: true }); log('已清理自建任务 #' + createdTaskId); } catch (e) { console.error('清理自建任务失败：' + e.message); }
+  }
 }

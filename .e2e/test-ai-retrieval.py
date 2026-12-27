@@ -9,7 +9,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from e2e_config import BASE, DB_PATH, ROOT
+
 sys.path.insert(0, str(ROOT))
 
 from backend import retrieval  # noqa: E402
@@ -17,7 +18,6 @@ from backend.db import connect  # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8")
 
-BASE = "http://127.0.0.1:8765"
 requests_log: list[dict] = []
 
 
@@ -151,6 +151,18 @@ def ok(cond: bool, message: str):
 
 
 def main():
+    created_wrong_qid = None
+    # fixture-only 基线没有历史错题：先通过 API 自建一条，保证错题检索/来源接口有可验证数据。
+    status_w, initial_wrong = call("GET", "/api/wrong-book?tab=all")
+    if status_w == 200 and not initial_wrong.get("items"):
+        status_q, question_page = call("GET", "/api/questions?page_size=1")
+        ok(status_q == 200 and bool(question_page.get("items")), "可读取题目以自建错题")
+        created_wrong_qid = question_page["items"][0]["id"]
+        status_add, _ = call("POST", "/api/wrong-book", {
+            "question_id": created_wrong_qid, "reason": "E2E 自建错题（检索测试）",
+        })
+        ok(status_add in (200, 201), "可通过 API 自建错题以验证错题检索")
+
     # ---------- 1. 纯检索层：不经过模型，且连接强制只读 ----------
     conn = connect()
     conn.execute("PRAGMA query_only=ON")
@@ -380,6 +392,8 @@ def main():
         call("PUT", "/api/settings", restore)
         for cid in created:
             call("DELETE", f"/api/ai/conversations/{cid}")
+        if created_wrong_qid is not None:
+            call("DELETE", f"/api/wrong-book/{created_wrong_qid}")
         mock.shutdown()
         print("  CLEANUP 已恢复原始 AI 设置并清理检索测试会话")
 

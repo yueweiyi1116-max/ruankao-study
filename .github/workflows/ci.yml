@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: E2E (windows-latest, Python + Node + Edge)
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+      PYTHONDONTWRITEBYTECODE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      E2E_PY_TIMEOUT: "240"
+      E2E_MJS_TIMEOUT: "360"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Show browser availability
+        shell: pwsh
+        run: |
+          node -e "import('./.e2e/config.mjs').then(m => { console.log('node', process.version); console.log('browser', m.BROWSER); if (!m.BROWSER) process.exit(1); })"
+          python --version
+
+      - name: Run E2E pytest suite
+        shell: pwsh
+        run: python -m pytest -q --durations=20

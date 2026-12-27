@@ -7,7 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from e2e_config import DB_PATH, ROOT
+
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -32,7 +33,7 @@ def correct_answer(row) -> list[str]:
 def main():
     tmp_dir = Path(tempfile.mkdtemp(prefix="study-wrong-bulk-"))
     tmp_db = tmp_dir / "study.db"
-    shutil.copy2(ROOT / "data" / "study.db", tmp_db)
+    shutil.copy2(DB_PATH, tmp_db)
     dbm.init_db(tmp_db)
     conn = dbm.connect(tmp_db)
     try:
@@ -42,13 +43,41 @@ def main():
             "WHERE w.status!='mastered' AND q.active=1 AND q.question_type IN ('single','multiple','judge') "
             "AND COALESCE(q.answer_json,'')!='' ORDER BY q.id LIMIT 3"
         ).fetchall()
-        ok(len(qrows) == 3, "测试库中有至少 3 道待复习客观错题")
         clean = conn.execute(
             "SELECT q.id, q.question_type, q.answer_json FROM questions q "
             "WHERE q.active=1 AND q.question_type IN ('single','multiple','judge') "
             "AND COALESCE(q.answer_json,'')!='' AND q.id NOT IN (SELECT question_id FROM wrong_book) "
             "ORDER BY q.id LIMIT 1"
         ).fetchone()
+
+        # fixture-only 库可能题目/错题不足：自建客观题与待复习错题，保持后续完整断言。
+        def seed_objective(stem: str):
+            created = svc.create_question(conn, {
+                "stem": stem,
+                "question_type": "single",
+                "options": [{"key": "A", "text": "正确"}, {"key": "B", "text": "错误"}],
+                "answer": ["A"],
+                "explanation": "E2E 自建客观题",
+            })
+            return conn.execute(
+                "SELECT q.id, q.question_type, q.answer_json FROM questions q WHERE q.id=?",
+                (int(created["id"]),),
+            ).fetchone()
+
+        seed_index = 0
+        while len(qrows) < 3:
+            seed_index += 1
+            row = seed_objective(f"E2E 错题批量移出：自建错题 {seed_index}")
+            svc.add_wrong_book(conn, {"question_id": int(row["id"]), "reason": "E2E 自建错题"})
+            qrows = conn.execute(
+                "SELECT q.id, q.question_type, q.answer_json FROM wrong_book w "
+                "JOIN questions q ON q.id=w.question_id "
+                "WHERE w.status!='mastered' AND q.active=1 AND q.question_type IN ('single','multiple','judge') "
+                "AND COALESCE(q.answer_json,'')!='' ORDER BY q.id LIMIT 3"
+            ).fetchall()
+        ok(len(qrows) == 3, "测试库中有至少 3 道待复习客观错题")
+        if clean is None:
+            clean = seed_objective("E2E 错题批量移出：自建普通题")
         ok(clean is not None, "测试库中有 1 道不在错题本里的客观题")
         qids = [int(r["id"]) for r in qrows] + [int(clean["id"])]
         session = svc.create_session(conn, {"mode": "practice", "question_ids": qids, "title": "批量移出错题本测试"})

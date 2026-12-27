@@ -3,13 +3,15 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const BASE = 'http://127.0.0.1:8765';
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const ROOT = path.resolve('E:\\deepseek-workspace\\searcher\\软考学习系统');
-const E2E = path.join(ROOT, '.e2e');
-const PROFILE = path.join(E2E, 'edge-profile-scroll-math');
-const DOCS = path.join(ROOT, 'docs');
-const CDP_PORT = 9347;
+import {
+  BASE, BROWSER, DB_PATH, E2E_DIR, ROOT, SHOTS_DIR, cdpPort, profileDir, requireBrowser,
+} from './config.mjs';
+
+const EDGE = requireBrowser();
+const E2E = E2E_DIR;
+const PROFILE = profileDir('round-15-ai-scroll-math');
+const DOCS = SHOTS_DIR;
+const CDP_PORT = await cdpPort(9347);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (s) => console.log(`[AI-SCROLL-MATH-E2E] ${s}`);
@@ -94,7 +96,8 @@ async function closeBrowser() {
   if (browserClosed) return;
   browserClosed = true;
   try { if (ws && ws.readyState === 1) ws.close(); } catch {}
-  try { if (edgeProc?.pid) spawnSync('taskkill', ['/PID', String(edgeProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch {}
+  try { if (process.platform === 'win32' && edgeProc?.pid) spawnSync('taskkill', ['/PID', String(edgeProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch {}
+  try { edgeProc?.kill(); } catch {}
   await sleep(700);
   try { await fs.rm(PROFILE, { recursive: true, force: true }); } catch {}
 }

@@ -6,7 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from e2e_config import DB_PATH, ROOT
+
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -30,7 +31,7 @@ def answer_all(conn, sid: int):
 def main():
     tmp_dir = Path(tempfile.mkdtemp(prefix="study-plan-"))
     tmp_db = tmp_dir / "study.db"
-    shutil.copy2(ROOT / "data" / "study.db", tmp_db)
+    shutil.copy2(DB_PATH, tmp_db)
     dbm.init_db(tmp_db)
     conn = dbm.connect(tmp_db)
     try:
@@ -53,7 +54,20 @@ def main():
         ok(effective_kinds <= {"notes", "test", "combo", "wrong", "manual"}, "原有任务只使用新规则类型")
         ok({"test", "combo"} <= effective_kinds, "自动规则覆盖测试与笔记+测试组合任务")
         ok(len([t for t in base_plan["tasks"] if t["rule"]["kind"] == "combo" and any(r.get("code") == "notes" for r in t["requirements"])]) >= 2, "组合任务包含章节笔记条件")
-        ok(all(t["rule_status"] != "blocked" for t in base_plan["tasks"]), "现有任务不因缺资料而阻塞")
+        # fixture-only 题库只覆盖部分章节（20 题），不能假设所有基线任务都有足够资料。
+        # 有效不变量：只有测试类条件会因题量/套卷不足而 blocked，且必须附带可读原因；
+        # 其余基线任务仍为 pending（未被误判阻塞）。
+        blocked_tasks = [t for t in base_plan["tasks"] if t["rule_status"] == "blocked"]
+        blocked_reqs = [
+            (t, r) for t in base_plan["tasks"] for r in (t.get("requirements") or []) if r.get("blocked")
+        ]
+        ok(bool(blocked_tasks) == bool(blocked_reqs)
+           and all(t["rule_status"] == "blocked" for t, _ in blocked_reqs),
+           "基线任务的阻塞状态与阻塞条件一致")
+        ok(all(r.get("code") == "test" and r.get("detail") for _, r in blocked_reqs),
+           "基线任务仅因测试题量/套卷资料不足而阻塞，并给出可读原因")
+        ok(all(t["rule_status"] == "pending" for t in base_plan["tasks"] if t["id"] not in {x["id"] for x in blocked_tasks}),
+           "资料充足的基线任务保持 pending，不被误判阻塞")
         adapted = [
             t for t in base_plan["tasks"]
             if "按可用题量调整" in " ".join(r.get("text", "") for r in t["requirements"])

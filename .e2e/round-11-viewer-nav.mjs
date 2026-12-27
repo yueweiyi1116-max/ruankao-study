@@ -2,13 +2,15 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const BASE = 'http://127.0.0.1:8765';
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const ROOT = path.resolve('E:\\deepseek-workspace\\searcher\\软考学习系统');
-const E2E = path.join(ROOT, '.e2e');
-const PROFILE = path.join(E2E, 'edge-profile-viewer-nav');
-const DOCS = path.join(ROOT, 'docs');
-const CDP_PORT = 9351;
+import {
+  BASE, BROWSER, DB_PATH, E2E_DIR, ROOT, SHOTS_DIR, cdpPort, profileDir, requireBrowser,
+} from './config.mjs';
+
+const EDGE = requireBrowser();
+const E2E = E2E_DIR;
+const PROFILE = profileDir('round-11-viewer-nav');
+const DOCS = SHOTS_DIR;
+const CDP_PORT = await cdpPort(9351);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (s) => console.log(`[VIEWER-NAV-E2E] ${s}`);
@@ -21,6 +23,7 @@ let baselineCounts = null;
 let addedWrongQid = null;
 let createdSid = null;
 const baselineWrongIds = new Set();
+const seededWrongIds = [];
 const problems = [];
 let failed = null;
 
@@ -57,6 +60,22 @@ try {
   const baselineWrong = await apiCall('/api/wrong-book');
   for (const it of (baselineWrong.items || [])) baselineWrongIds.add(Number(it.question.id));
   log('基线计数：' + JSON.stringify(baselineCounts));
+  // fixture 新库没有错题；上一条/下一条切换至少需要两道错题，测试结束清理。
+  if (baselineWrongIds.size < 2) {
+    const seeds = await apiCall('/api/questions?page_size=100&question_type=single');
+    for (const q of (seeds.items || [])) {
+      if (baselineWrongIds.size >= 2) break;
+      if (baselineWrongIds.has(Number(q.id))) continue;
+      if (q.in_wrong_book !== false || q.active === false) continue;
+      if (!Array.isArray(q.answer) || q.answer.length !== 1) continue;
+      const qid = Number(q.id);
+      await apiCall('/api/wrong-book', { method: 'POST', body: { question_id: qid, reason: 'E2E 临时错题（导航验证）' } });
+      baselineWrongIds.add(qid);
+      seededWrongIds.push(qid);
+    }
+    assert(baselineWrongIds.size >= 2, '可用错题不足 2 道，无法验证错题上一条/下一条');
+    log('已自建错题用于导航：' + seededWrongIds.join(','));
+  }
 
   edgeProc = spawn(EDGE, [
     '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check',
@@ -241,6 +260,9 @@ try {
   }
   if (addedWrongQid && !baselineWrongIds.has(addedWrongQid)) {
     try { await apiCall(`/api/wrong-book/${addedWrongQid}`, { method: 'DELETE' }); log('已清理临时错题记录 #' + addedWrongQid); } catch (e) { log('清理错题失败：' + e.message); }
+  }
+  for (const qid of seededWrongIds) {
+    try { await apiCall(`/api/wrong-book/${qid}`, { method: 'DELETE' }); log('已清理自建错题记录 #' + qid); } catch (e) { log('清理自建错题失败：' + e.message); }
   }
   try {
     if (baselineCounts) {

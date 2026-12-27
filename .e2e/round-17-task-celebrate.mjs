@@ -2,14 +2,17 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const BASE = 'http://127.0.0.1:8765';
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const ROOT = path.resolve('E:\\deepseek-workspace\\searcher\\软考学习系统');
-const E2E = path.join(ROOT, '.e2e');
-const PROFILE = path.join(E2E, 'edge-profile-round17');
-const DOCS = path.join(ROOT, 'docs');
-const DB = path.join(ROOT, 'data', 'study.db');
-const CDP_PORT = 9357;
+import {
+  BASE, BROWSER, DB_PATH, E2E_DIR, ROOT, SHOTS_DIR, cdpPort, profileDir, requireBrowser,
+} from './config.mjs';
+
+const EDGE = requireBrowser();
+const E2E = E2E_DIR;
+const PROFILE = profileDir('round-17-task-celebrate');
+const DOCS = SHOTS_DIR;
+const CDP_PORT = await cdpPort(9357);
+const DB = DB_PATH;
+
 const TEMP_TITLE = 'E2E 今日完成庆祝（自动清理）';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (s) => console.log(`[ROUND17-E2E] ${s}`);
@@ -76,6 +79,45 @@ try {
   await fs.mkdir(DOCS, { recursive: true });
   await fs.rm(PROFILE, { recursive: true, force: true });
 
+  // fixture 基线计划里今日任务可能尚未全部完成；先将今日未完成任务完成，
+  // 自动判定且暂不可完成的任务顺延到明天，使验收前提“今日任务已全部完成”成立。
+  const dashPre = await apiCall('/api/dashboard');
+  const shiftedDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(Date.now() + 2 * 86400000));
+  for (const t of dashPre.today_tasks || []) {
+    if (t.completed) continue;
+    try {
+      await apiCall(`/api/tasks/${t.id}`, { method: 'PUT', body: { completed: true } });
+      log(`前置：完成任务 #${t.id}「${t.title}」`);
+    } catch (err) {
+      await apiCall(`/api/tasks/${t.id}`, { method: 'PUT', body: { task_date: shiftedDate, due_date: shiftedDate } });
+      log(`前置：自动任务 #${t.id}「${t.title}」暂未达标，顺延到 ${shiftedDate}（原因：${err.message}）`);
+    }
+  }
+  const afterShift = await apiCall('/api/dashboard');
+  if (!(afterShift.today_tasks || []).length) {
+    // 若今日任务全部被顺延，补一个已完成的手动基线任务，保证“今日任务已全部完成”且数量 > 0。
+    const prePlans = await apiCall('/api/plans');
+    const prePlanId = Number(prePlans.items[0].id);
+    const baseTitle = 'E2E 今日基线任务（自动清理）';
+    await apiCall(`/api/plans/${prePlanId}/tasks`, {
+      method: 'POST',
+      body: {
+        title: baseTitle,
+        description: '用于验证今日任务全部完成后的庆祝提示，测试结束自动清理。',
+        task_date: today,
+        due_date: today,
+        task_type: 'review',
+        priority: 'P2',
+        estimated_minutes: 5,
+        rule: { kind: 'manual' },
+      },
+    });
+    const preDash = await apiCall('/api/dashboard');
+    const baseTask = (preDash.today_tasks || []).find((t) => t.title === baseTitle);
+    assert(baseTask, '自建今日基线任务失败');
+    await apiCall(`/api/tasks/${baseTask.id}`, { method: 'PUT', body: { completed: true } });
+    log(`前置：自建并完成今日基线任务 #${baseTask.id}`);
+  }
   const dash0 = await apiCall('/api/dashboard');
   const done0 = dash0.today_tasks.filter((t) => t.completed).length;
   assert(dash0.today_tasks.length > 0 && done0 === dash0.today_tasks.length, '测试要求当前今日任务已全部完成，便于验证“全部完成”庆祝');

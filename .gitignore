@@ -27,8 +27,10 @@ data/*.err.log
 .tmp/
 *.tmp
 .e2e/edge-profile*/
+.e2e/.profiles/
 .e2e/tmp/
 .e2e/.tmp/
+tests/tmp/
 
 # Editors and OS files
 .vscode/

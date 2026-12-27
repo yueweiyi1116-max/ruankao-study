@@ -10,7 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.stdout.reconfigure(encoding="utf-8")
 
-BASE = "http://127.0.0.1:8765"
+from e2e_config import BASE  # noqa: E402
+
 SECRET = "test-secret-key-123"
 requests_log: list[dict] = []
 
@@ -100,6 +101,7 @@ def main():
     threading.Thread(target=mock.serve_forever, daemon=True).start()
     mock_base = f"http://127.0.0.1:{mock_port}"
     created: list[int] = []
+    created_wrong_qid: int | None = None
 
     status, health = call("GET", "/api/health")
     ok(status == 200 and health.get("status") == "ok", "服务健康检查正常")
@@ -164,8 +166,19 @@ def main():
         ok(status == 200 and any(it["id"] == conv["id"] for it in list_res["items"]), "会话出现在历史列表")
         ok(SECRET not in json.dumps(list_res, ensure_ascii=False), "会话列表不泄露密钥")
 
+        status, q_page = call("GET", "/api/questions?page_size=1")
+        qid = q_page["items"][0]["id"]
         status, wrong_res = call("GET", "/api/wrong-book?tab=all")
         wrong_items = wrong_res.get("items") or []
+        if not wrong_items:
+            # fixture-only 基线可能没有错题：通过 API 自建一条错题以验证错题上下文，结束后清理。
+            status, added = call("POST", "/api/wrong-book", {
+                "question_id": qid, "reason": "E2E 自建错题（AI 上下文测试）",
+            })
+            ok(status in (200, 201), "错题本为空时可通过 API 自建测试错题")
+            created_wrong_qid = qid
+            status, wrong_res = call("GET", "/api/wrong-book?tab=all")
+            wrong_items = wrong_res.get("items") or []
         if wrong_items:
             qid = wrong_items[0]["question"]["id"]
             status, wrong_conv = call("POST", "/api/ai/conversations", {"context_type": "wrong", "context_ref": qid})
@@ -179,8 +192,6 @@ def main():
         else:
             raise AssertionError("错题本为空，无法验证错题上下文")
 
-        status, q_page = call("GET", "/api/questions?page_size=1")
-        qid = q_page["items"][0]["id"]
         status, q_conv = call("POST", "/api/ai/conversations", {"context_type": "question", "context_ref": qid})
         ok(status == 201 and q_conv["context_type"] == "question" and "【参考答案】" in q_conv["context_snapshot"], "题目上下文包含参考答案与解析")
         created.append(q_conv["id"])
@@ -217,6 +228,8 @@ def main():
         call("PUT", "/api/settings", restore)
         for cid in created:
             call("DELETE", f"/api/ai/conversations/{cid}")
+        if created_wrong_qid is not None:
+            call("DELETE", f"/api/wrong-book/{created_wrong_qid}")
         mock.shutdown()
         print("  CLEANUP 已恢复测试前的 AI 配置并清理测试会话")
 

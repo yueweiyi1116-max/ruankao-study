@@ -12,6 +12,9 @@ DB_PATH = Path(os.environ.get("STUDY_DB_PATH", str(DATA_DIR / "study.db")))
 SOURCE_DIR = Path(os.environ.get("STUDY_SOURCE_DIR", str(WORKSPACE_DIR / "软件设计师备考")))
 IMPORT_DIR = Path(os.environ.get("STUDY_IMPORT_DIR", str(PROJECT_DIR / "imports")))
 WEB_DIR = PROJECT_DIR / "web"
+# 仓库自带的离线演示资料目录；默认读取 FIXTURES_DIR / "demo_bundle.json"。
+# 资料包路径可用 STUDY_FIXTURES_PATH 单独覆盖（见 backend.importer.fixtures_path）。
+FIXTURES_DIR = PROJECT_DIR / "fixtures"
 
 APP_NAME = "软考学习台"
 APP_VERSION = "1.0.0"

@@ -79,37 +79,234 @@ function renderAiThinking(reasoning, open = false) {
   return `<details class="ai-thinking"${open ? ' open' : ''}><summary>思考过程</summary><div class="ai-thinking-body">${esc(text)}</div></details>`;
 }
 
+/* ---------- 流式渲染：尾部追加 + 节流 ----------
+   流式事件可能非常密集（数千个 delta）。每个根容器（整页 #aiMessages / 小窗 #aiDockMessages）
+   在 WeakMap 中维护一份渲染状态：
+   - 正文：已闭合的 Markdown 块（顶层空行边界，且不在 ``` 围栏与 $$ / \[ 块级公式内）
+     用 mdToHtml 渲染一次后追加到 .ai-stream-frozen，此后永不重建；
+     尚未闭合的尾部只写入专属尾节点 .ai-stream-tail（每批仅更新这一个节点）。
+   - 思考：创建可折叠 <details class="ai-thinking"> 后向专属文本节点追加增量，不重置 open 状态。
+   - 视口：沿用 anchorAiStreaming，只在首段正文出现时锚定一次回答开头，之后不再改 scrollTop。
+   - DOM 写入以 AI_STREAM_THROTTLE_MS 为窗口合并（leading + trailing），done/error 时同步 flush 剩余文本，
+     最终排版由调用方在 done 后用 renderAiLayout/renderAiDock 全量重绘（保留滚动位置）。 */
+const AI_STREAM_THROTTLE_MS = 50;
+const aiStreamStates = new WeakMap();
+
+function aiStreamNow() {
+  return (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+}
+
+function aiStreamTypingHtml() {
+  return '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>';
+}
+
+/* 返回 text 中最后一个可安全“冻结”的块边界（位于 [from, text.length]）。
+   安全边界 = 顶层（不在 ``` 围栏与 $$ / \[ 块级公式内）的空行之后。
+   from 必须是上一次返回的边界（或 0），因此从 from 开始扫描时围栏/公式状态必然是干净的。 */
+function aiStreamFreezeBoundary(text, from = 0) {
+  const len = text.length;
+  if (!text || from >= len) return from;
+  let inFence = false;
+  let inMath = false;
+  let boundary = from;
+  let i = from;
+  while (i <= len) {
+    const nl = text.indexOf('\n', i);
+    const lineEnd = nl === -1 ? len : nl;
+    const trimmed = text.slice(i, lineEnd).trim();
+    if (inFence) {
+      if (/^```/.test(trimmed)) inFence = false;
+    } else if (inMath) {
+      if (trimmed.endsWith('$$') || trimmed.endsWith('\\]')) inMath = false;
+    } else if (/^```/.test(trimmed)) {
+      inFence = true;
+    } else if (/^\$\$/.test(trimmed)) {
+      if (!/^\$\$[\s\S]*\$\$\s*$/.test(trimmed)) inMath = true;
+    } else if (/^\\\[/.test(trimmed)) {
+      if (!/^\\\[[\s\S]*?\\\]\s*$/.test(trimmed)) inMath = true;
+    }
+    if (nl === -1) break;
+    i = nl + 1;
+    if (!inFence && !inMath && trimmed === '' && text.slice(boundary, i).trim() !== '') boundary = i;
+  }
+  return boundary;
+}
+
+function aiStreamState(root) {
+  let st = aiStreamStates.get(root);
+  if (!st) {
+    st = {
+      text: '', stage: '', reasoning: '',
+      renderedText: '', renderedReasoning: '',
+      frozenLen: 0, tailText: '',
+      box: null, frozenEl: null, tailEl: null,
+      timer: 0, lastFlush: -Infinity,
+    };
+    aiStreamStates.set(root, st);
+  }
+  return st;
+}
+
+function aiStreamClearTimer(st) {
+  if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+}
+
+function aiStreamRenderThinking(body, bubble, st, reasoning) {
+  let thinking = body.querySelector('.ai-thinking');
+  if (!reasoning) {
+    if (thinking) thinking.remove();
+    st.renderedReasoning = '';
+    return;
+  }
+  if (!thinking) {
+    thinking = document.createElement('details');
+    thinking.className = 'ai-thinking';
+    thinking.open = true;
+    thinking.innerHTML = '<summary>思考过程</summary><div class="ai-thinking-body"></div>';
+    if (bubble && bubble.parentNode === body) body.insertBefore(thinking, bubble);
+    else body.appendChild(thinking);
+  }
+  const thinkingBody = thinking.querySelector('.ai-thinking-body');
+  if (!thinkingBody || reasoning === st.renderedReasoning) return;
+  if (st.renderedReasoning && reasoning.startsWith(st.renderedReasoning)) {
+    /* 仅向专属文本节点追加增量；用户手动折叠（open=false）不会被重置 */
+    thinkingBody.appendChild(document.createTextNode(reasoning.slice(st.renderedReasoning.length)));
+  } else if (thinkingBody.textContent !== reasoning) {
+    thinkingBody.textContent = reasoning;
+  }
+  st.renderedReasoning = reasoning;
+}
+
+function aiStreamRenderBubble(bubble, st, text) {
+  if (!text) {
+    if (bubble.dataset.aiStreamMode !== 'typing') {
+      bubble.innerHTML = aiStreamTypingHtml();
+      bubble.dataset.aiStreamMode = 'typing';
+    }
+    st.box = null; st.frozenEl = null; st.tailEl = null;
+    st.renderedText = ''; st.frozenLen = 0; st.tailText = '';
+    return;
+  }
+  const box = bubble.querySelector('.ai-stream-text[data-ai-stream="1"]');
+  if (!box || st.box !== box) {
+    /* 首次进入正文或流式 DOM 被整体替换：只创建/接管流式容器，不重建整段消息气泡 */
+    let target = box;
+    if (!target) {
+      bubble.innerHTML = '';
+      target = document.createElement('div');
+      target.className = 'ai-stream-text md';
+      target.dataset.aiStream = '1';
+      target.innerHTML = '<div class="ai-stream-frozen"></div><div class="ai-stream-tail"></div>';
+      bubble.appendChild(target);
+    }
+    bubble.dataset.aiStreamMode = 'text';
+    st.box = target;
+    st.frozenEl = target.querySelector('.ai-stream-frozen');
+    st.tailEl = target.querySelector('.ai-stream-tail');
+    if (st.frozenEl) st.frozenEl.innerHTML = '';
+    if (st.tailEl) st.tailEl.innerHTML = '';
+    st.renderedText = '';
+    st.frozenLen = 0;
+    st.tailText = '';
+  }
+  if (text === st.renderedText || !st.frozenEl || !st.tailEl) return;
+  if (!st.renderedText || !text.startsWith(st.renderedText)) {
+    /* reset / 文本缩短：只清空流式容器自身的两块区域，从当前文本重新增量渲染 */
+    st.frozenEl.innerHTML = '';
+    st.tailEl.innerHTML = '';
+    st.frozenLen = 0;
+    st.tailText = '';
+  }
+  st.renderedText = text;
+  const boundary = aiStreamFreezeBoundary(text, st.frozenLen);
+  if (boundary > st.frozenLen) {
+    /* 只解析并追加新闭合的块，已冻结的 DOM 节点保持不动 */
+    st.frozenEl.insertAdjacentHTML('beforeend', mdToHtml(text.slice(st.frozenLen, boundary)));
+    st.frozenLen = boundary;
+  }
+  const tailText = text.slice(st.frozenLen);
+  if (tailText !== st.tailText) {
+    if (tailText) st.tailEl.innerHTML = mdToHtml(tailText);
+    else st.tailEl.textContent = '';
+    st.tailText = tailText;
+  }
+}
+
+function aiStreamApply(root, st) {
+  if (!root || !root.isConnected) {
+    st.box = null; st.frozenEl = null; st.tailEl = null;
+    return false;
+  }
+  const pending = root.querySelector('.ai-msg.streaming');
+  if (!pending) return false;
+  st.lastFlush = aiStreamNow();
+  const text = st.text;
+  const reasoning = st.reasoning;
+  const stage = st.stage;
+  const meta = pending.querySelector('.ai-msg-meta');
+  if (meta) {
+    const label = 'AI 答疑 · ' + (stage || (text ? '正在生成回答' : '正在思考'));
+    if (meta.textContent !== label) meta.textContent = label;
+  }
+  const body = pending.querySelector('.ai-msg-body');
+  const bubble = pending.querySelector('.ai-bubble');
+  if (body) aiStreamRenderThinking(body, bubble, st, reasoning);
+  if (bubble) aiStreamRenderBubble(bubble, st, text);
+  if (text) anchorAiStreaming(root, pending);
+  return true;
+}
+
+function aiStreamFlush(root, st) {
+  aiStreamClearTimer(st);
+  aiStreamApply(root, st);
+}
+
+function aiStreamSchedule(root, st) {
+  if (st.timer) return;
+  const wait = AI_STREAM_THROTTLE_MS - (aiStreamNow() - st.lastFlush);
+  if (wait <= 0) {
+    aiStreamFlush(root, st);
+    return;
+  }
+  st.timer = setTimeout(() => {
+    st.timer = 0;
+    aiStreamFlush(root, st);
+  }, Math.max(1, Math.ceil(wait)));
+}
+
 function updateAiStreaming(rootSelector, text, stage, reasoning) {
   const root = document.querySelector(rootSelector);
   if (!root) return;
   const pending = root.querySelector('.ai-msg.streaming');
   if (!pending) return;
-  const meta = pending.querySelector('.ai-msg-meta');
-  if (meta) meta.textContent = 'AI 答疑 · ' + (stage || (text ? '正在生成回答' : '正在思考'));
-  const body = pending.querySelector('.ai-msg-body');
-  const bubble = pending.querySelector('.ai-bubble');
-  if (body) {
-    let thinking = body.querySelector('.ai-thinking');
-    if (reasoning) {
-      if (!thinking) {
-        thinking = document.createElement('details');
-        thinking.className = 'ai-thinking';
-        thinking.open = true;
-        thinking.innerHTML = '<summary>思考过程</summary><div class="ai-thinking-body"></div>';
-        if (bubble) body.insertBefore(thinking, bubble);
-        else body.appendChild(thinking);
-      }
-      const thinkingBody = thinking.querySelector('.ai-thinking-body');
-      if (thinkingBody && thinkingBody.textContent !== reasoning) thinkingBody.textContent = reasoning;
-    } else if (thinking) {
-      thinking.remove();
-    }
+  const st = aiStreamState(root);
+  st.text = text || '';
+  st.stage = stage || '';
+  st.reasoning = reasoning || '';
+  aiStreamSchedule(root, st);
+}
+
+/* done / error：同步渲染最后一批文本并清理状态与定时器 */
+function finishAiStreaming(rootSelector) {
+  const root = document.querySelector(rootSelector);
+  if (!root) return;
+  const st = aiStreamStates.get(root);
+  if (!st) return;
+  aiStreamFlush(root, st);
+  st.box = null; st.frozenEl = null; st.tailEl = null;
+  aiStreamStates.delete(root);
+}
+
+/* 新建对话 / 切换路由 / 关闭小窗：取消待执行的合批定时器并清理状态 */
+function dropAiStreaming(rootSelector) {
+  const root = document.querySelector(rootSelector);
+  if (!root) return;
+  const st = aiStreamStates.get(root);
+  if (st) {
+    aiStreamClearTimer(st);
+    st.box = null; st.frozenEl = null; st.tailEl = null;
   }
-  if (bubble) {
-    if (text) bubble.innerHTML = `<div class="ai-stream-text md">${mdToHtml(text)}</div>`;
-    else bubble.innerHTML = '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>';
-  }
-  if (text) anchorAiStreaming(root, pending);
+  aiStreamStates.delete(root);
 }
 
 function aiContextTypeLabel(type) {
@@ -350,6 +547,7 @@ async function renderAiPage(seq, query) {
   state.ai.active = active;
   state.ai.error = '';
   if (!state.ai.sending) {
+    dropAiStreaming('#aiMessages');
     state.ai.streamingText = '';
     state.ai.streamingReasoning = '';
     state.ai.stage = '';
@@ -381,6 +579,7 @@ async function sendAiMessage() {
   state.ai.streamingText = '';
   state.ai.streamingReasoning = '';
   state.ai.stage = '';
+  dropAiStreaming('#aiMessages');
   try {
     let active = state.ai.active;
     if (!active) {
@@ -412,8 +611,10 @@ async function sendAiMessage() {
         throw new Error(data.message || 'AI 回答生成失败');
       } else if (event === 'done') {
         gotDone = true;
+        finishAiStreaming('#aiMessages');
       }
     });
+    finishAiStreaming('#aiMessages');
     if (!gotDone) throw new Error('AI 回答生成中断，请重试');
     const updated = await api(`/api/ai/conversations/${active.id}`);
     if (state.ai.active && state.ai.active.id === active.id) state.ai.active = updated;
@@ -427,6 +628,7 @@ async function sendAiMessage() {
     } catch (e) { /* 会话列表刷新失败不影响回答展示 */ }
     if (state.currentPage === 'ai') renderAiLayout(state.navSeq, { preserveScroll: true });
   } catch (err) {
+    finishAiStreaming('#aiMessages');
     state.ai.sending = false;
     state.ai.streamingText = '';
     state.ai.streamingReasoning = '';
@@ -443,6 +645,7 @@ async function sendAiMessage() {
 
 async function startNewAiChat() {
   closeModal(true);
+  dropAiStreaming('#aiMessages');
   state.ai.pendingPrompt = '';
   state.ai.error = '';
   state.ai.streamingText = '';
@@ -470,6 +673,7 @@ async function deleteAiConversation(id) {
     await api(`/api/ai/conversations/${id}`, { method: 'DELETE' });
     toast('对话已删除');
     if (state.aiDock.active && state.aiDock.active.id === id) {
+      dropAiStreaming('#aiDockMessages');
       state.aiDock.active = null;
       state.aiDock.draft = '';
       state.aiDock.quote = '';
@@ -480,6 +684,7 @@ async function deleteAiConversation(id) {
       if (state.aiDock.open) renderAiDock();
     }
     if (state.ai.active && state.ai.active.id === id) {
+      dropAiStreaming('#aiMessages');
       state.ai.active = null;
       history.replaceState(null, '', '#/ai');
     }
@@ -1252,6 +1457,7 @@ function setAiDockVisible(open) {
 }
 
 function closeAiDock() {
+  dropAiStreaming('#aiDockMessages');
   state.aiDock.quote = '';
   setAiDockVisible(false);
 }
@@ -1389,6 +1595,7 @@ function openAiDock(opts = {}) {
   const d = state.aiDock;
   d.error = '';
   if (opts.fresh) {
+    dropAiStreaming('#aiDockMessages');
     d.active = null;
     d.loading = false;
     d.sending = false;
@@ -1403,6 +1610,7 @@ function openAiDock(opts = {}) {
   if (opts.prefill !== undefined) d.draft = opts.prefill;
   setAiDockVisible(true);
   if (opts.contextType) {
+    dropAiStreaming('#aiDockMessages');
     d.loading = true;
     d.active = null;
     d.draft = opts.prompt || '';
@@ -1433,6 +1641,7 @@ function openAiDock(opts = {}) {
   }
   const savedId = aiDockStoredId();
   if (!d.active && savedId && !opts.fresh) {
+    dropAiStreaming('#aiDockMessages');
     d.loading = true;
     d.streamingText = '';
     d.streamingReasoning = '';
@@ -1463,6 +1672,7 @@ function toggleAiDock() {
 
 function newAiDockChat() {
   const d = state.aiDock;
+  dropAiStreaming('#aiDockMessages');
   d.active = null;
   d.loading = false;
   d.sending = false;
@@ -1495,6 +1705,7 @@ async function sendAiDockMessage() {
   d.streamingText = '';
   d.streamingReasoning = '';
   d.stage = '';
+  dropAiStreaming('#aiDockMessages');
   d.draft = '';
   d.quote = '';
   renderAiDock();
@@ -1527,8 +1738,10 @@ async function sendAiDockMessage() {
         throw new Error(data.message || 'AI 回答生成失败');
       } else if (event === 'done') {
         gotDone = true;
+        finishAiStreaming('#aiDockMessages');
       }
     });
+    finishAiStreaming('#aiDockMessages');
     if (!gotDone) throw new Error('AI 回答生成中断，请重试');
     d.active = await api(`/api/ai/conversations/${active.id}`);
     d.sending = false;
@@ -1541,6 +1754,7 @@ async function sendAiDockMessage() {
       state.ai.conversations = list.items || [];
     } catch (e) { /* 会话列表刷新失败不影响当前回答 */ }
   } catch (err) {
+    finishAiStreaming('#aiDockMessages');
     d.sending = false;
     d.streamingText = '';
     d.streamingReasoning = '';

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .config import SOURCE_DIR
+from .config import FIXTURES_DIR, SOURCE_DIR
 from .db import connect, json_dumps, log_import, now_ts
 from .seed import CHAPTERS
 
@@ -855,6 +856,49 @@ def import_bundle_dir(
                 stats["files"].append(rel)
             except Exception as exc:  # 单个资料包失败不影响其他文件
                 stats["errors"].append(f"{rel}: {type(exc).__name__}: {exc}")
+        return stats
+    finally:
+        if own_conn:
+            conn.close()
+
+
+# ---------- 仓库内置离线演示 fixtures ----------
+
+def fixtures_path() -> Path:
+    """演示资料包路径：`STUDY_FIXTURES_PATH` 优先，否则为 `fixtures/demo_bundle.json`。"""
+    override = os.environ.get("STUDY_FIXTURES_PATH", "").strip()
+    return Path(override) if override else FIXTURES_DIR / "demo_bundle.json"
+
+
+def import_fixtures(
+    conn: sqlite3.Connection | None = None,
+    path: str | Path | None = None,
+    source_label: str = "fixtures",
+) -> dict[str, Any]:
+    """导入仓库自带的离线演示资料包，按稳定 uid 幂等入库。
+
+    资料包与 ``ingest_bundle`` 使用同一 JSON 结构。默认读取
+    ``fixtures/demo_bundle.json``（可用 ``STUDY_FIXTURES_PATH`` 或 ``path`` 覆盖），
+    并以 ``fixtures/demo_bundle.json`` 作为来源标签记录到 import_logs。
+    返回值与 ``ingest_bundle`` 相同，另附 ``fixture`` 字段记录实际读取的文件路径。
+    """
+    own_conn = conn is None
+    fixture_file = Path(path) if path is not None else fixtures_path()
+    raw = fixture_file.read_text(encoding="utf-8-sig").lstrip("\ufeff")
+    bundle = json.loads(raw)
+    if isinstance(bundle, dict) and isinstance(bundle.get("bundle"), dict):
+        bundle = bundle["bundle"]
+    if not isinstance(bundle, dict):
+        raise ValueError(f"fixtures 资料包必须是 JSON 对象：{fixture_file}")
+    # 默认来源标签为 fixtures/demo_bundle.json；自定义 source_label 作为前缀并补上文件名。
+    label = (source_label or "fixtures").strip().rstrip("/") or "fixtures"
+    if not label.endswith(".json"):
+        label = f"{label}/{fixture_file.name}"
+    if own_conn:
+        conn = connect()
+    try:
+        stats = ingest_bundle(bundle, conn, source_label=label)
+        stats["fixture"] = fixture_file.as_posix()
         return stats
     finally:
         if own_conn:

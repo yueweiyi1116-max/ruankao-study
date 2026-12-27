@@ -11,13 +11,13 @@
 
 ## 一、快速开始
 
-在项目目录 `E:\deepseek-workspace\searcher\软考学习系统` 执行：
+在本仓库根目录（本 README 所在目录）执行：
 
 ```powershell
 python run.py
 ```
 
-脚本会依次完成：初始化数据库 → 扫描并同步 `..\软件设计师备考\` 下的 Markdown → 启动服务 → 自动打开浏览器。
+脚本会依次完成：初始化数据库 → 扫描并同步上一级目录 `..\软件设计师备考\` 下的 Markdown（如果存在）→ 若题库仍为空且存在 `fixtures/demo_bundle.json` 则自动导入最小演示数据 → 启动服务 → 自动打开浏览器。因此刚克隆仓库、没有私人资料目录时也能直接看到可操作的界面。
 
 常用参数：
 
@@ -25,18 +25,21 @@ python run.py
 python run.py --no-open          # 不自动打开浏览器，手动访问 http://127.0.0.1:8765
 python run.py --port 8770        # 换端口
 python run.py --sync-only        # 只初始化并同步资料，不启动服务
-python run.py --no-import        # 启动时不扫描 Markdown
+python run.py --no-import        # 启动时不扫描 Markdown（也不自动导入演示数据）
+python run.py --fixtures         # 显式导入 fixtures/demo_bundle.json 演示数据
 ```
 
-首次启动已完成初始化，当前基线：
+首次启动会自动建库并生成 4 阶段 115 个基线任务的备考计划。数据来源：
 
 | 数据 | 数量 |
 |---|---:|
-| 有效题目 | 344 |
-| 知识点 | 113 |
-| 文档（笔记、计划、测试、真题等） | 40 |
-| 套卷 / 测试集 | 18 |
-| 学习计划 | 1（4 个阶段、115 个基线任务；含 1 个自动化错题回炉任务，当前共 116 个，2026-12-27 重启版） |
+| 最小演示 fixtures（`fixtures/demo_bundle.json`） | 20 题、1 套卷、12 个知识点、2 篇学习笔记（覆盖第 1–4 章） |
+| 完整私人资料库（本地可选） | 344 题、113 个知识点、40 篇文档、18 套卷 |
+| 学习计划 | 无论使用哪套数据都会内置 4 个阶段、115 个基线任务（2026-12-27 重启版） |
+
+> 演示数据只用于让刚克隆的仓库离线可跑；它不会覆盖已有题库。要导入自己的真实资料，请把 Markdown 目录放到 `..\软件设计师备考\`，或用环境变量 `STUDY_SOURCE_DIR` 指向任意资料目录，再执行同步；详见下方“自动化任务接入”。
+
+> 已有真实题库时，正常启动不会自动追加演示数据；显式传入 `--fixtures` 会对当前数据库执行追加（演示对象按 uid 幂等更新，不会删除或覆盖你的真实资料）。详见 `fixtures/README.md`。
 
 > 初始进度为空：源文档里「已生成/已完成章节」只是资料覆盖范围，不代表你的真实学习进度；请按自己的情况勾选任务、作答与标记掌握度。
 
@@ -72,14 +75,20 @@ python run.py --no-import        # 启动时不扫描 Markdown
 ```text
 软考学习系统/
 ├─ run.py                    # 一键启动（初始化 + 同步 + Web 服务）
+├─ LICENSE                   # MIT License
+├─ fixtures/
+│  ├─ demo_bundle.json       # 最小演示题库/套卷/知识点包（离线可跑）
+│  └─ README.md              # fixtures 说明与替换方式
+├─ tests/                    # pytest 测试收口（含 .e2e 脚本封装）
+├─ .github/workflows/        # GitHub Actions CI
 ├─ backend/
 │  ├─ config.py              # 路径、端口、环境变量
 │  ├─ db.py                  # SQLite schema 与连接
 │  ├─ seed.py                # 章节、种子知识点，并确保重启版计划存在
 │  ├─ plan_baseline.py       # 2026-12-27 起的 4 阶段 115 任务备考基线
-│  ├─ importer.py            # Markdown 解析导入 + JSON 资料包/自动化计划入库
+│  ├─ importer.py            # Markdown 解析导入 + JSON 资料包/自动化计划/fixtures 入库
 │  ├─ ingest_cli.py          # 自动化任务入库命令行
-│  ├─ services.py            # 业务逻辑（答题判分、错题、计划、统计、导出备份）
+│  ├─ services/              # 分域业务逻辑包（core/chapters/questions/sessions/wrongbook/plans/ai_routes）
 │  ├─ retrieval.py           # 只读 SQLite 检索层、8 个模型工具与工具定义
 │  ├─ ai.py                  # OpenAI 兼容接口调用、自动检索/工具调用、上下文快照
 │  └─ server.py              # 本地 HTTP API + 静态文件服务
@@ -94,10 +103,11 @@ python run.py --no-import        # 启动时不扫描 Markdown
 │  ├─ study.db               # 主数据库（唯一数据源）
 │  └─ backups/               # 设置页生成的手动备份
 ├─ docs/                     # UI 截图
-└─ .e2e/                     # 端到端测试脚本与临时清理脚本
+├─ .e2e/                     # 浏览器/接口端到端脚本（可用 pytest 收口）
+└─ requirements-dev.txt       # 测试依赖（pytest）
 ```
 
-源资料目录是 `E:\deepseek-workspace\searcher\软件设计师备考\`（可用环境变量 `STUDY_SOURCE_DIR` 覆盖）；数据库路径可用 `STUDY_DB_PATH` 覆盖，便于自动化测试。
+源资料目录默认为项目上一级相对目录 `..\软件设计师备考\`（可用环境变量 `STUDY_SOURCE_DIR` 覆盖）；数据库路径可用 `STUDY_DB_PATH` 覆盖，便于自动化测试。测试脚本的工作区、浏览器、服务地址和数据库路径也可通过 `.e2e/config.mjs` 与环境变量（`STUDY_ROOT`、`STUDY_BASE_URL`、`STUDY_DB_PATH`、`E2E_BROWSER`）覆盖，不依赖本机绝对路径。
 
 ## 四、数据与备份
 
@@ -122,7 +132,7 @@ python run.py --no-import        # 启动时不扫描 Markdown
 然后执行：
 
 ```powershell
-cd E:\deepseek-workspace\searcher\软考学习系统
+cd 软考学习系统
 python backend\ingest_cli.py --sync
 ```
 
@@ -133,7 +143,7 @@ python backend\ingest_cli.py --sync
 未放在源目录或命名不符合约定的测试文件，可以显式指定（可多次）：
 
 ```powershell
-python backend\ingest_cli.py --markdown "D:\资料\新日测.md" --sync
+python backend\ingest_cli.py --markdown "..\资料\新日测.md" --sync
 ```
 
 ### 3. 自动化计划目录（计划 / 阶段 / 任务）
@@ -141,13 +151,13 @@ python backend\ingest_cli.py --markdown "D:\资料\新日测.md" --sync
 每次自动化任务生成或更新学习计划时，把计划 JSON 写入：
 
 ```text
-E:\deepseek-workspace\searcher\软件设计师备考\08_自动化计划\*.json
+..\软件设计师备考\08_自动化计划\*.json
 ```
 
 文件结构可以是完整的 bundle，也可以只包含 `plans` 字段（`plans[].phases[].tasks[]`）；请为计划、阶段、任务提供稳定且不重复的 `uid`，并为自动任务配置 `rule`（见第 5 节）。
 
 ```powershell
-cd E:\deepseek-workspace\searcher\软考学习系统
+cd 软考学习系统
 python backend\ingest_cli.py --sync
 # 也可以只扫描该目录（目录不存在时会跳过）
 python backend\ingest_cli.py --bundle-dir "..\软件设计师备考\08_自动化计划"
@@ -161,9 +171,9 @@ python backend\ingest_cli.py --bundle-dir "..\软件设计师备考\08_自动化
 ### 4. 结构化 JSON 资料包（适合自动化任务直接产出）
 
 ```powershell
-python backend\ingest_cli.py --bundle D:\资料\bundle.json
+python backend\ingest_cli.py --bundle ..\资料\bundle.json
 # 或从标准输入
-Get-Content D:\资料\bundle.json -Raw -Encoding UTF8 | python backend\ingest_cli.py --bundle -
+Get-Content ..\资料\bundle.json -Raw -Encoding UTF8 | python backend\ingest_cli.py --bundle -
 ```
 
 `--bundle` 支持 `questions`、`documents`、`knowledge_points`、`papers`、`plans`（含 `phases` → `tasks`，以及可选的阶段 `criteria` 与任务 `rule`）。所有对象请提供稳定 `uid`，重复执行会更新内容而不会重复入库；未提供 `rule`/`criteria` 时保留库中已有规则或由系统自动推断。文件可带 UTF-8 BOM。
@@ -369,6 +379,17 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 
 ## 七、测试记录
 
+- **一键自动化测试（推荐）**：测试工程已收口到 `pytest`，在项目根目录执行：
+
+  ```powershell
+  python -m pip install -r requirements-dev.txt
+  python -m pytest -q
+  ```
+
+  每个用例使用独立临时数据库（由内置基线计划 + `fixtures/demo_bundle.json` 构建）、空源目录和随机端口启动被测服务，不依赖 8765 开发服务，也不会触碰生产 `data/study.db`。本地实测：`23 passed, 5 skipped in 128.06s`（Python 11 个 + 浏览器 MJS 12 个通过；5 个生产基线专属脚本 `round-04`、`round-06`、`round-10`、`round-12`、`round-13` 因断言依赖完整私人题库/历史数据而在 fixture 模式下显式 skip，可使用 `STUDY_BASE_URL` 指向对应服务手动运行）。
+
+  GitHub Actions 工作流 `.github/workflows/ci.yml` 在 `windows-latest` 上使用 Python 3.12、Node 22 与系统自带 Edge 执行同一命令；首次 push 后可在仓库 Actions 页面查看远端运行结果。CI 只读取仓库内 fixtures，不需要真实 API Key。
+
 - 已通过浏览器端到端脚本 `.e2e/round-02.mjs`（Edge Headless，覆盖概览、套卷、题库 CRUD、单题作答、主观题自评、错题复习/错因笔记/掌握标记、知识点 CRUD 与掌握状态、资料阅读、学习计划增删改勾选、设置、记录、数据库计数与清理）。
 - 提交确认修复测试 `.e2e/submit-confirm.mjs` 通过：存在未作答题时，点击“提交试卷”会显示页面内确认框（不再依赖浏览器原生 confirm），取消 / Esc 均不提交，确认后正常提交并显示结果页；测试同时断言全程无原生弹窗、不会提前提交。
 - 自动化入库测试：`--bundle` 带 BOM 文件首次导入与重复导入均无错误，题目/知识点/套卷/计划/任务各 1 条，无重复；`--sync` 返回 `errors: []` 且 `*_created: 0`（基线已同步）。
@@ -398,6 +419,7 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 - 错题批量移出后端测试 `.e2e/test-wrong-bulk-remove.py` 通过（临时数据库，19 项断言）：只移出指定会话中答对且仍在错题本内的题，答错题与普通题不受影响，作答记录保留，重复调用幂等，缺失或不存在会话的参数校验正确。
 - 任务完成庆祝与错题批量移出浏览器测试 `.e2e/round-17-task-celebrate.mjs` 通过：临时今日任务勾选完成后出现全完成横幅与庆祝提示；本次错题测试中 2 道答对题可一键全部移出，确认框可取消，确认后批量区变为完成态、单题框同步更新、错题计数恢复，测试后清理临时任务、会话与合成错题。截图见 `docs/ui-today-complete.png`、`docs/ui-wrong-bulk-remove.png`、`docs/ui-wrong-bulk-done.png`。
 - 错题回炉自动判定测试 `.e2e/test-wrong-rule.py` 通过（临时数据库，21 项断言）：`wrong` 规则未清空到期题时不勾选且拒绝手动勾选；标记已掌握后自动勾选、入口题数变为 0；重置错题后自动恢复未完成；移出错题本后自动完成；重新加入并到期后恢复未完成；未来日期任务不提前完成；未提供 rule 的“错题回炉/到期”复习任务自动推断为 `wrong`。当前自动化计划 `2026-12-28.json` 中任务 #222 已由手动确认迁移为 `wrong`，并在到期错题清零后自动完成。
+- 工程收口（本轮验证）：`backend/services.py` 拆分为 `backend/services/` 分域包并统一事务边界；新增 `fixtures/demo_bundle.json`、`fixtures/README.md` 与 `run.py --fixtures/--no-import`、`ingest_cli.py --fixtures`；前端流式回答改为节流 + 冻结块/尾块增量渲染（思考过程和滚动行为不变）；`.e2e` 脚本去掉本机绝对路径，实际通过的 23 个脚本已全部纳入 `pytest` 与 GitHub Actions；`LICENSE` 为 MIT。
 
 常用验证命令：
 
@@ -408,7 +430,7 @@ python backend\ingest_cli.py --sync
 # 健康检查（服务运行时）
 Invoke-RestMethod http://127.0.0.1:8765/api/health
 
-# 重新跑浏览器端到端（需服务运行；脚本会自行启动/使用 Edge，结束后请清理测试数据）
+# 手动逐项运行浏览器端到端（默认访问 8765；脚本会自行启动/使用 Edge，结束后请清理测试数据）
 node .e2e\round-02.mjs
 node .e2e\submit-confirm.mjs
 node .e2e\round-03-ai.mjs

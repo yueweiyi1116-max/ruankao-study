@@ -8,8 +8,8 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-ROOT = r"E:\deepseek-workspace\searcher\软考学习系统"
-BASE = "http://127.0.0.1:8765"
+from e2e_config import BASE
+
 requests_log: list[dict] = []
 
 sys.stdout.reconfigure(encoding="utf-8")

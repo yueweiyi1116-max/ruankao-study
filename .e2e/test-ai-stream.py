@@ -10,7 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.stdout.reconfigure(encoding="utf-8")
 
-BASE = "http://127.0.0.1:8765"
+from e2e_config import BASE  # noqa: E402
+
 requests_log: list[dict] = []
 
 
