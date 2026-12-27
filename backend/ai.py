@@ -220,6 +220,24 @@ def _select_history(rows: list[sqlite3.Row], max_messages: int = 16, max_chars: 
     return selected
 
 
+def _normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """合并所有 system 消息为开头唯一一条，兼容要求 system 只能在首位的本地模板。"""
+    system_parts: list[str] = []
+    result: list[dict[str, Any]] = []
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        if item.get("role") == "system":
+            text = _string(item.get("content"))
+            if text:
+                system_parts.append(text)
+            continue
+        result.append(dict(item))
+    if system_parts:
+        result.insert(0, {"role": "system", "content": "\n\n".join(system_parts)})
+    return result
+
+
 # ---------- AI 调用 ----------
 
 def _effective_config(conn: sqlite3.Connection, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -295,6 +313,7 @@ def _chat_completion_message(
     tools: list[dict[str, Any]] | None = None,
     payload_extra: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
+    messages = _normalize_messages(messages)
     payload = {
         "model": config["model"],
         "messages": messages,

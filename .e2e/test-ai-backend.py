@@ -31,6 +31,13 @@ class MockAIHandler(BaseHTTPRequestHandler):
             self._send(401, {"error": {"message": "Invalid API key (mock upstream)"}})
             return
         messages = payload.get("messages") or []
+        system_indices = [
+            i for i, m in enumerate(messages)
+            if isinstance(m, dict) and m.get("role") == "system"
+        ]
+        if len(system_indices) > 1 or (system_indices and system_indices[0] != 0):
+            self._send(500, {"error": {"message": "Jinja Exception: System message must be at the beginning."}})
+            return
         user_text = ""
         for m in reversed(messages):
             if m.get("role") == "user":
@@ -148,6 +155,7 @@ def main():
         upstream = requests_log[-1]["payload"]["messages"]
         ok(upstream[0]["role"] == "system" and "软考" in upstream[0]["content"], "上游请求包含软考答疑系统提示")
         ok(any(m["role"] == "system" and "参考上下文" in m["content"] and kp["title"] in m["content"] for m in upstream), "上游请求携带知识点上下文")
+        ok(sum(1 for m in upstream if m.get("role") == "system") == 1, "上游请求仅有一条 system 消息且位于开头")
         ok(upstream[-1]["role"] == "user" and upstream[-1]["content"] == question, "上游请求最后一条为当前问题")
         ok(requests_log[-1]["payload"]["temperature"] == 0.2 and requests_log[-1]["payload"]["max_tokens"] == 600, "上游请求使用保存的温度与 tokens")
         ok(requests_log[-1]["auth"] == f"Bearer {SECRET}", "消息请求携带 Bearer 密钥")

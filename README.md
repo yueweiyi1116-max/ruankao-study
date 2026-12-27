@@ -223,6 +223,8 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 
 也可用环境变量覆盖当前生效配置（环境变量优先）：`STUDY_AI_BASE_URL`、`STUDY_AI_MODEL`、`STUDY_AI_API_KEY`（或 `DEEPSEEK_API_KEY`）、`STUDY_AI_RETRIEVAL_MODE`（`auto` / `tools` / `off`）。路由列表「测试」按钮显式指定路由，不受环境变量覆盖。其中 `localhost`、`127.0.0.1`、`::1` 的本机模型服务允许不填 Key；默认 DeepSeek 地址则必须配置密钥后才会标记为“接口已配置”。
 
+- **严格对话模板兼容**：发送给模型前，后端会把系统角色提示、带入的资料上下文、检索证据与工具使用说明合并为开头唯一一条 `system` 消息，其余 user / assistant / tool 消息保持原顺序。这样可兼容 Qwen 等只允许 `system` 位于首位的本地聊天模板，避免 `Jinja Exception: System message must be at the beginning`。
+
 ### AI 接口连接方式
 
 - **不走浏览器直连**：网页只请求本机后端 `http://127.0.0.1:8765/api/ai/...`；API Key 保存在本机 SQLite 的 `ai_routes` 表（或环境变量），保存后不再回传到页面，由本机 Python 后端代为调用服务商。

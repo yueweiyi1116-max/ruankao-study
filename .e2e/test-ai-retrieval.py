@@ -64,6 +64,13 @@ class MockRetrievalAI(BaseHTTPRequestHandler):
         payload = json.loads(raw)
         requests_log.append({"path": self.path, "payload": payload})
         messages = payload.get("messages") or []
+        system_indices = [
+            i for i, m in enumerate(messages)
+            if isinstance(m, dict) and m.get("role") == "system"
+        ]
+        if len(system_indices) > 1 or (system_indices and system_indices[0] != 0):
+            self._send(500, {"error": {"message": "Jinja Exception: System message must be at the beginning."}})
+            return
         tools = payload.get("tools") or []
         tool_messages = [m for m in messages if m.get("role") == "tool"]
         user_text = ""
@@ -254,6 +261,8 @@ def main():
         auto_payload = requests_log[mark]["payload"]
         ok("tools" not in auto_payload, "auto 模式不向模型发送 tools 参数")
         system_texts = [str(m.get("content") or "") for m in auto_payload["messages"] if m.get("role") == "system"]
+        ok(len(system_texts) == 1 and auto_payload["messages"][0].get("role") == "system",
+           "auto 模式只发送一条位于开头的 system 消息")
         ok(any("本地 SQLite 学习库检索到的参考条目" in text and "哈希表" in text for text in system_texts),
            "auto 模式将检索证据注入系统消息")
         status, detail = call("GET", f"/api/ai/conversations/{conv_id}")
@@ -285,6 +294,9 @@ def main():
            "只读工具读取到的知识点出现在回答来源中")
         tool_requests = requests_log[mark:]
         ok(len(tool_requests) == 3, "tools 模式完成两次工具调用后再生成回答")
+        ok(all(sum(1 for m in r["payload"]["messages"] if m.get("role") == "system") == 1
+               and r["payload"]["messages"][0].get("role") == "system"
+               for r in tool_requests), "tools 多轮请求的 system 消息始终只有一条且位于开头")
         ok(all(r["payload"].get("tools") and len(r["payload"]["tools"]) == 8 for r in tool_requests),
            "三轮上游请求均携带同一组 8 个工具定义")
         second_messages = tool_requests[1]["payload"]["messages"]
