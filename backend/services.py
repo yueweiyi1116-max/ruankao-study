@@ -1101,8 +1101,8 @@ def create_session(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, 
                     "LEFT JOIN chapters c ON c.id=q.chapter_id WHERE q.active=1 AND w.status!='mastered'"
                 )
                 if due_only:
-                    sql += " AND (w.next_review_at IS NULL OR w.next_review_at<=?)"
-                    args.append(now_ts())
+                    sql += " AND (w.next_review_at IS NULL OR w.next_review_at='' OR substr(w.next_review_at,1,10)<=?)"
+                    args.append(_wrong_due_day(data))
                 sql += " ORDER BY COALESCE(w.next_review_at,''), w.stage, w.added_at"
                 if data.get("count"):
                     sql += " LIMIT ?"
@@ -1378,7 +1378,30 @@ def delete_session(conn: sqlite3.Connection, sid: int) -> dict[str, Any]:
 
 # ---------- 错题本 ----------
 
+def _wrong_due_day(params: dict[str, Any] | None = None) -> str:
+    """错题复习按自然日到期：默认今天，也支持按任务/接口指定日期。"""
+    raw = ""
+    if params:
+        raw = str(params.get("date") or params.get("due_date") or params.get("as_of") or "").strip()
+    if not raw:
+        return _today()
+    parsed = _parse_date(raw)
+    if not parsed:
+        raise ApiError("日期格式应为 YYYY-MM-DD")
+    return parsed.isoformat()
+
+
+def _due_wrong_count(conn: sqlite3.Connection, day: str | None = None) -> int:
+    day = day or _today()
+    return conn.execute(
+        "SELECT COUNT(*) c FROM wrong_book WHERE status!='mastered' "
+        "AND (next_review_at IS NULL OR next_review_at='' OR substr(next_review_at,1,10)<=?)",
+        (day,),
+    ).fetchone()["c"]
+
+
 def list_wrong_book(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any]:
+    due_day = _wrong_due_day(params)
     where = ["1=1"]
     args: list[Any] = []
     if params.get("status"):
@@ -1393,7 +1416,6 @@ def list_wrong_book(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[st
         f"LEFT JOIN chapters c ON c.id=q.chapter_id WHERE {' AND '.join(where)} ORDER BY w.next_review_at IS NULL, w.next_review_at, w.updated_at DESC",
         args,
     ).fetchall()
-    now = now_ts()
     due_only = str(params.get("due_only", "")) in {"1", "true"}
     items = []
     for r in rows:
@@ -1405,25 +1427,36 @@ def list_wrong_book(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[st
             "answer": answer, "explanation": d.pop("explanation", ""), "source_name": d.pop("source_name", ""),
             "chapter_id": d.get("chapter_id"), "chapter_name": d.pop("chapter_name", "未分类"),
         }
-        d["due"] = d["status"] != "mastered" and (not d["next_review_at"] or d["next_review_at"] <= now)
+        next_review_at = str(d.get("next_review_at") or "")
+        d["due"] = d["status"] != "mastered" and (not next_review_at or next_review_at[:10] <= due_day)
         if due_only and not d["due"]:
             continue
         items.append(d)
     pending = sum(1 for i in items if i["status"] != "mastered")
     due = sum(1 for i in items if i["due"])
     mastered = sum(1 for i in items if i["status"] == "mastered")
-    return {"items": items, "total": len(items), "pending": pending, "due": due, "mastered": mastered}
+    return {
+        "items": items, "total": len(items), "pending": pending, "due": due, "mastered": mastered,
+        "due_date": due_day,
+    }
 
 
-def get_wrong_book_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+def get_due_wrong_set(conn: sqlite3.Connection, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """返回指定自然日（默认今天）之前所有到期待回炉的错题集合。"""
+    params = params if isinstance(params, dict) else {}
+    result = list_wrong_book(conn, {**params, "due_only": "1"})
+    result["date"] = result.get("due_date") or _wrong_due_day(params)
+    result["count"] = result.get("total", 0)
+    return result
+
+
+def get_wrong_book_stats(conn: sqlite3.Connection, params: dict[str, Any] | None = None) -> dict[str, Any]:
     total = conn.execute("SELECT COUNT(*) c FROM wrong_book").fetchone()["c"]
-    now = now_ts()
-    due = conn.execute(
-        "SELECT COUNT(*) c FROM wrong_book WHERE status!='mastered' AND (next_review_at IS NULL OR next_review_at<=?)", (now,)
-    ).fetchone()["c"]
+    due_day = _wrong_due_day(params)
+    due = _due_wrong_count(conn, due_day)
     mastered = conn.execute("SELECT COUNT(*) c FROM wrong_book WHERE status='mastered'").fetchone()["c"]
     pending = conn.execute("SELECT COUNT(*) c FROM wrong_book WHERE status!='mastered'").fetchone()["c"]
-    return {"total": total, "pending": pending, "due": due, "mastered": mastered}
+    return {"total": total, "pending": pending, "due": due, "mastered": mastered, "due_date": due_day}
 
 
 def add_wrong_book(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
@@ -1977,6 +2010,16 @@ def _task_links(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any]
                         "label": f"章节练习 · {ch_rows.get(cid, f'章节 {cid}')}",
                         "href": f"#/questions?chapter={cid}", "kind": "test", "chapter_id": cid,
                     })
+    title_text = str(row["title"] or "")
+    if str(row["task_type"] or "") == "review" or "错题回炉" in title_text or "错题复习" in title_text:
+        day = _today()
+        due_count = _due_wrong_count(conn, day)
+        day_label = "今日" if str(row["task_date"] or "") == day else "当前"
+        links.append({
+            "label": f"{day_label}到期错题集 · {due_count} 题",
+            "href": "#/wrong?tab=due",
+            "kind": "wrong_due",
+        })
     links.append({"label": "打开任务详情", "href": "#task", "kind": "detail"})
     return links
 
@@ -3128,9 +3171,7 @@ def get_dashboard(conn: sqlite3.Connection) -> dict[str, Any]:
         d = dict(r)
         d["is_correct"] = None if d["is_correct"] is None else bool(d["is_correct"])
         recent_attempts.append(d)
-    due_wrong = conn.execute(
-        "SELECT COUNT(*) c FROM wrong_book WHERE status!='mastered' AND (next_review_at IS NULL OR next_review_at<=?)", (now_ts(),)
-    ).fetchone()["c"]
+    due_wrong = _due_wrong_count(conn, today)
     return {
         "today": today,
         "settings": settings,

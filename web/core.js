@@ -644,7 +644,7 @@ function dashboardTaskHtml(t, compact = false) {
       <div class="task-mini-progress"><div class="progress"><span style="width:${pct}%"></span></div><span class="tiny muted">${pg.met_count || 0}/${pg.requirement_count || 0} 条件 · ${Math.round(pct)}%</span></div>
       ${reqs ? `<div class="task-mini-req">${esc(reqs)}</div>` : ''}
       <div class="task-mini-actions">
-        ${showLinks.map((l) => `<a class="btn ghost sm" href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}
+        ${showLinks.map((l) => `<a class="btn ${l.kind === 'wrong_due' ? 'primary' : 'ghost'} sm" href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}
         ${t.rule && ['test', 'combo'].includes(t.rule.kind) && t.test_info && t.test_info.can_start ? `<button class="btn primary sm" data-action="start-task-test" data-id="${t.id}">开始测试</button>` : ''}
         <button class="btn soft sm" data-action="open-task" data-id="${t.id}">查看详情 / 备注</button>
       </div>

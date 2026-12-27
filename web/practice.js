@@ -711,7 +711,10 @@ async function renderWrong(seq, query) {
   const chapterFilter = state.wrongChapter;
   const items = wrongFilteredItems(data);
   state.wrongItems = items.map((it) => Number(it.question.id));
-  setHeader('错题本', '错题复盘与间隔复习', `<button class="btn soft sm" data-action="start-review" data-mode="wrong">全部错题练习</button><button class="btn primary sm" data-action="start-review" data-mode="review">开始到期复习</button>`);
+  const dueReviewBtn = data.due
+    ? `<button class="btn primary sm" data-action="start-review" data-mode="review">开始今日到期复习（${data.due}）</button>`
+    : `<button class="btn primary sm" data-action="start-review" data-mode="review" disabled title="今天没有到期错题">开始今日到期复习（0）</button>`;
+  setHeader('错题本', '错题复盘与间隔复习', `<button class="btn soft sm" data-action="start-review" data-mode="wrong">全部错题练习</button>${dueReviewBtn}`);
   const tabs = [
     ['pending', `待复习 ${data.pending}`], ['due', `今日到期 ${data.due}`], ['mastered', `已掌握 ${data.mastered}`], ['all', `全部 ${data.total}`],
   ].map(([k, label]) => `<button class="tab ${f === k ? 'active' : ''}" data-action="wrong-tab" data-tab="${k}">${label}</button>`).join('');

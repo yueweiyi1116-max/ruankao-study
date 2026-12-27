@@ -624,7 +624,7 @@ function taskLinkButtons(t, includeStart = true) {
   let html = '';
   for (const l of (t.links || [])) {
     if (l.kind === 'detail') continue;
-    html += `<a class="btn ghost sm" href="${esc(l.href)}">${esc(l.label)}</a>`;
+    html += `<a class="btn ${l.kind === 'wrong_due' ? 'primary' : 'ghost'} sm" href="${esc(l.href)}">${esc(l.label)}</a>`;
   }
   if (includeStart && t.rule && ['test', 'combo'].includes(t.rule.kind) && t.test_info && t.test_info.can_start) {
     html += `<button class="btn primary sm" data-action="start-task-test" data-id="${t.id}">开始测试</button>`;
@@ -1264,7 +1264,12 @@ async function handleAction(action, el) {
     case 'start-review': {
       const mode = el.dataset.mode || 'review';
       try {
-        const res = await api('/api/sessions', { method: 'POST', body: { mode } });
+        const payload = { mode };
+        if (mode === 'review') {
+          payload.due_date = todayISO();
+          payload.title = '今日到期错题复习';
+        }
+        const res = await api('/api/sessions', { method: 'POST', body: payload });
         navigate(`/session/${res.id}`);
       } catch (err) { toast(err.message, 'error'); }
       break;
