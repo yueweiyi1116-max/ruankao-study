@@ -122,6 +122,7 @@ async function loadKnowledgeResults(seq) {
     if (!isCurrent(seq)) return;
     const box = $('#kpResults');
     if (!box) return;
+    state.kpItems = data.items || [];
     if (!data.items.length) {
       box.innerHTML = `<div class="card card-pad"><div class="empty"><div class="empty-mark">∅</div>没有符合条件的知识点。<br>可以调整筛选条件，或者新建一条知识点笔记。</div></div>`;
       return;
@@ -145,13 +146,37 @@ async function loadKnowledgeResults(seq) {
     if (box) box.innerHTML = errorPanel(err);
   }
 }
+let kpViewerSeq = 0;
 async function openKnowledgeViewer(id) {
+  const seq = ++kpViewerSeq;
   const kp = await api(`/api/knowledge/${id}`);
+  if (seq !== kpViewerSeq) return;
+  let list = Array.isArray(state.kpItems) ? state.kpItems : [];
+  let idx = list.findIndex((item) => Number(item.id) === Number(kp.id));
+  if (idx < 0) {
+    try {
+      const all = await api('/api/knowledge');
+      if (seq !== kpViewerSeq) return;
+      list = all.items || [];
+      idx = list.findIndex((item) => Number(item.id) === Number(kp.id));
+    } catch (e) { list = []; idx = -1; }
+  }
+  const total = list.length;
+  const prev = total > 1 && idx >= 0 ? list[(idx - 1 + total) % total] : null;
+  const next = total > 1 && idx >= 0 ? list[(idx + 1) % total] : null;
+  const hasFilter = !!(state.kpFilters.search || state.kpFilters.chapter_id || state.kpFilters.status);
+  const nav = total > 0 && idx >= 0 ? `
+    <div class="kp-nav" aria-label="知识点切换">
+      <button type="button" class="btn soft sm" data-action="kp-nav" data-id="${prev ? prev.id : ''}" ${prev ? '' : 'disabled'} title="${prev ? esc('上一条：' + prev.title) : '没有上一条'}">← 上一条</button>
+      <span class="kp-nav-pos">第 ${idx + 1} / ${total} 条${hasFilter ? ' · 当前筛选' : ''}</span>
+      <button type="button" class="btn soft sm" data-action="kp-nav" data-id="${next ? next.id : ''}" ${next ? '' : 'disabled'} title="${next ? esc('下一条：' + next.title) : '没有下一条'}">下一条 →</button>
+    </div>` : '';
   api(`/api/knowledge/${id}`, { method: 'PUT', body: { mark_viewed: true } }).catch(() => {});
   const statusButtons = Object.entries(MASTERY_LABEL).map(([k, v]) =>
     `<button class="btn ${kp.mastery_status === k ? 'primary' : 'soft'} sm" data-action="set-kp-status" data-id="${kp.id}" data-status="${k}">${v}</button>`).join('');
   const body = kp.content ? mdToHtml(kp.content) : `<p class="muted">这条知识点还没有正文内容，点击“编辑”补充。</p>`;
   openModal(kp.title, `
+    ${nav}
     <div class="btn-row" style="flex-wrap:wrap;margin-bottom:10px">
       <span class="badge">${esc(kp.chapter_name || '未分类')}</span>
       ${masteryBadge(kp.mastery_status)}
@@ -1144,6 +1169,7 @@ async function handleAction(action, el) {
     case 'wrong-practice': {
       const qid = Number(el.dataset.qid);
       const res = await api('/api/sessions', { method: 'POST', body: { mode: 'custom', question_ids: [qid], title: '单题练习' } });
+      closeModal(true);
       navigate(`/session/${res.id}`);
       break;
     }
@@ -1213,27 +1239,72 @@ async function handleAction(action, el) {
       break;
     }
     case 'wrong-edit': await openWrongEditByQid(Number(el.dataset.qid)); break;
+    case 'wrong-view': await openWrongViewer(Number(el.dataset.qid)); break;
     case 'wrong-mastered': {
-      await api(`/api/wrong-book/${el.dataset.qid}`, { method: 'PUT', body: { status: 'mastered' } });
+      const qid = Number(el.dataset.qid);
+      const viewerOpen = !!document.querySelector('[data-wrong-viewer]');
+      await api(`/api/wrong-book/${qid}`, { method: 'PUT', body: { status: 'mastered' } });
       toast('已标记为掌握');
       await resolveRoute();
+      if (viewerOpen) await openWrongViewer(qid);
       break;
     }
     case 'wrong-reset': {
-      await api(`/api/wrong-book/${el.dataset.qid}`, { method: 'PUT', body: { reset: true } });
+      const qid = Number(el.dataset.qid);
+      const viewerOpen = !!document.querySelector('[data-wrong-viewer]');
+      await api(`/api/wrong-book/${qid}`, { method: 'PUT', body: { reset: true } });
       toast('已重新加入复习');
       await resolveRoute();
+      if (viewerOpen) await openWrongViewer(qid);
       break;
     }
     case 'wrong-delete': {
+      const qid = Number(el.dataset.qid);
+      const viewerOpen = !!document.querySelector('[data-wrong-viewer]');
+      let nextId = null;
+      if (viewerOpen) {
+        const ids = (state.wrongItems || []).map(Number);
+        const idx = ids.indexOf(qid);
+        if (ids.length > 1 && idx >= 0) nextId = ids[(idx + 1) % ids.length];
+      }
       if (!(await uiConfirm('确定从错题本移除这道题吗？题目本身和答题记录不会删除。', { title: '移出错题本', okText: '移出错题本', danger: true }))) break;
-      await api(`/api/wrong-book/${el.dataset.qid}`, { method: 'DELETE' });
+      await api(`/api/wrong-book/${qid}`, { method: 'DELETE' });
       toast('已从错题本移除');
       await resolveRoute();
+      if (viewerOpen) {
+        if (nextId) await openWrongViewer(nextId);
+        else closeModal(true);
+      }
+      break;
+    }
+    case 'result-wrong-remove': {
+      const sid = Number(el.dataset.sid);
+      const qid = Number(el.dataset.qid);
+      const old = el.textContent;
+      el.disabled = true;
+      el.textContent = '移除中…';
+      try {
+        await api(`/api/wrong-book/${qid}`, { method: 'DELETE' });
+        state.wrongDecisions[wrongDecisionKey(sid, qid)] = 'removed';
+        refreshWrongDecisionBox(sid, qid);
+        toast('已从错题本移除');
+        refreshWrongBadge();
+      } finally {
+        if (el.isConnected) { el.disabled = false; el.textContent = old; }
+      }
+      break;
+    }
+    case 'result-wrong-keep': {
+      const sid = Number(el.dataset.sid);
+      const qid = Number(el.dataset.qid);
+      state.wrongDecisions[wrongDecisionKey(sid, qid)] = 'kept';
+      refreshWrongDecisionBox(sid, qid);
+      toast('已保留在错题本');
       break;
     }
     case 'new-knowledge': openKnowledgeForm(); break;
     case 'view-knowledge': await openKnowledgeViewer(Number(el.dataset.id)); break;
+    case 'kp-nav': await openKnowledgeViewer(Number(el.dataset.id)); break;
     case 'edit-knowledge': await openKnowledgeFormById(Number(el.dataset.id)); break;
     case 'delete-knowledge': await deleteKnowledge(Number(el.dataset.id)); break;
     case 'set-kp-status': await setKnowledgeStatus(Number(el.dataset.id), el.dataset.status); break;

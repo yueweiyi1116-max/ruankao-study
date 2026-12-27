@@ -660,10 +660,16 @@ def _session_detail(conn: sqlite3.Connection, sid: int, include_archive: bool = 
         a["question_id"]: _attempt_dict(a)
         for a in conn.execute("SELECT * FROM attempts WHERE session_id=?", (sid,)).fetchall()
     }
+    wrong_map = {
+        r["question_id"]: r["status"]
+        for r in conn.execute("SELECT question_id,status FROM wrong_book").fetchall()
+    }
     questions = []
     for r in qrows:
         q = _question_dict(r)
         q["attempt"] = attempts.get(q["id"])
+        q["in_wrong_book"] = q["id"] in wrong_map
+        q["wrong_book_status"] = wrong_map.get(q["id"])
         questions.append(q)
     d["questions"] = questions
     d["answered_count"] = len(attempts)

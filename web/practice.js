@@ -564,6 +564,35 @@ async function requestSessionEvaluation(sid, opts = {}) {
     evaluationInFlight.delete(sid);
   }
 }
+function wrongDecisionKey(sid, qid) {
+  return `${sid}:${qid}`;
+}
+function wrongDecisionBoxHtml(sid, qid) {
+  const decision = (state.wrongDecisions || {})[wrongDecisionKey(sid, qid)];
+  const removeBtn = `<button type="button" class="btn soft xs" data-action="result-wrong-remove" data-sid="${sid}" data-qid="${qid}">移出错题本</button>`;
+  if (decision === 'removed') {
+    return `<div class="wrong-decision-box is-removed" data-wrong-decision data-sid="${sid}" data-qid="${qid}">
+      <span class="wrong-decision-text">已从错题本移除，不再参与错题复习。</span>
+    </div>`;
+  }
+  if (decision === 'kept') {
+    return `<div class="wrong-decision-box is-kept" data-wrong-decision data-sid="${sid}" data-qid="${qid}">
+      <span class="wrong-decision-text">已选择保留在错题本，继续按间隔复习规则巩固。</span>
+      ${removeBtn}
+    </div>`;
+  }
+  return `<div class="wrong-decision-box" data-wrong-decision data-sid="${sid}" data-qid="${qid}">
+    <div class="wrong-decision-text"><strong>这道题答对了。</strong> 它目前在错题本中，是否移出？</div>
+    <div class="btn-row">
+      <button type="button" class="btn primary xs" data-action="result-wrong-remove" data-sid="${sid}" data-qid="${qid}">移出错题本</button>
+      <button type="button" class="btn soft xs" data-action="result-wrong-keep" data-sid="${sid}" data-qid="${qid}">保留在错题本</button>
+    </div>
+  </div>`;
+}
+function refreshWrongDecisionBox(sid, qid) {
+  const box = document.querySelector(`.wrong-decision-box[data-sid="${sid}"][data-qid="${qid}"]`);
+  if (box) box.outerHTML = wrongDecisionBoxHtml(sid, qid);
+}
 function renderSessionResult(data, options = {}) {
   setHeader('答题结果', data.title, `<a class="btn soft sm" href="#/papers">返回套卷</a><a class="btn soft sm" href="#/history">答题记录</a>`);
   state.resultSid = Number(data.id);
@@ -590,6 +619,7 @@ function renderSessionResult(data, options = {}) {
       ? renderChoicesReview(q) : '';
     const maxScore = Number(att?.max_score ?? q.score ?? 1);
     const currentSelf = att?.self_score !== null && att?.self_score !== undefined ? att.self_score : (isShort ? '' : (att?.score ?? 0));
+    const canRemoveWrong = !!(att && att.is_correct === true && q.in_wrong_book);
     return `<div class="card result-q" data-result-qid="${q.id}">
       <div class="result-q-head">
         <div class="btn-row">
@@ -608,6 +638,7 @@ function renderSessionResult(data, options = {}) {
       <div class="answer-block"><span class="label">你的答案：</span>${esc(userText)}</div>
       <div class="answer-block"><span class="label">参考答案：</span>${esc(correctText)}</div>
       ${q.explanation ? `<div class="q-explain" style="margin-top:10px"><strong>解析：</strong>${esc(q.explanation)}</div>` : ''}
+      ${canRemoveWrong ? wrongDecisionBoxHtml(Number(data.id), q.id) : ''}
       <details class="self-grade" ${isShort && (!att || att.self_score === null || att.self_score === undefined) ? 'open' : ''}>
         <summary>自主评分 / 改分（当前 ${fmtScore(att?.self_score ?? att?.score ?? 0)} / ${fmtScore(maxScore)} 分）</summary>
         <form class="grade-form" data-sid="${data.id}" data-qid="${q.id}">
@@ -660,19 +691,25 @@ function renderSessionResult(data, options = {}) {
 /* =========================================================
    5. 错题本
    ========================================================= */
-async function renderWrong(seq, query) {
-  if (query && query.tab) state.wrongTab = query.tab;
-  const data = await api('/api/wrong-book');
-  if (!isCurrent(seq)) return;
+function wrongFilteredItems(data) {
   const f = state.wrongTab;
   const chapterFilter = state.wrongChapter;
-  const items = data.items.filter((it) => {
+  return (data.items || []).filter((it) => {
     if (f === 'pending' && it.status === 'mastered') return false;
     if (f === 'due' && !it.due) return false;
     if (f === 'mastered' && it.status !== 'mastered') return false;
     if (chapterFilter && String(it.question.chapter_id) !== String(chapterFilter)) return false;
     return true;
   });
+}
+async function renderWrong(seq, query) {
+  if (query && query.tab) state.wrongTab = query.tab;
+  const data = await api('/api/wrong-book');
+  if (!isCurrent(seq)) return;
+  const f = state.wrongTab;
+  const chapterFilter = state.wrongChapter;
+  const items = wrongFilteredItems(data);
+  state.wrongItems = items.map((it) => Number(it.question.id));
   setHeader('错题本', '错题复盘与间隔复习', `<button class="btn soft sm" data-action="start-review" data-mode="wrong">全部错题练习</button><button class="btn primary sm" data-action="start-review" data-mode="review">开始到期复习</button>`);
   const tabs = [
     ['pending', `待复习 ${data.pending}`], ['due', `今日到期 ${data.due}`], ['mastered', `已掌握 ${data.mastered}`], ['all', `全部 ${data.total}`],
@@ -705,6 +742,7 @@ async function renderWrong(seq, query) {
         <div class="q-explain"><strong>参考答案：</strong>${esc((q.answer || []).join(' / ') || '—')}<br><strong>解析：</strong>${esc(q.explanation || '暂无解析')}</div>
       </details>
       <div class="wrong-actions">
+        <button class="btn soft sm" data-action="wrong-view" data-qid="${q.id}">查看 / 下一题</button>
         <button class="btn primary sm" data-action="wrong-practice" data-qid="${q.id}" data-mastered="${it.status === 'mastered' ? '1' : '0'}">练习此题</button>
         <button class="btn soft sm" data-action="wrong-edit" data-qid="${q.id}">编辑错因 / 笔记</button>
         <button class="btn soft sm" data-action="ask-ai-wrong" data-qid="${q.id}">问 AI</button>
@@ -727,6 +765,59 @@ async function renderWrong(seq, query) {
     ${items.length ? `<div class="list-stack">${cards}</div>` : `<div class="card card-pad"><div class="empty"><div class="empty-mark">✓</div>${f === 'due' ? '今天没有到期的错题，可以做一组新的练习。' : f === 'mastered' ? '还没有标记为已掌握的知识点题目。' : '这个分类下暂无错题。'}<div style="margin-top:12px"><button class="btn primary sm" data-action="start-practice" data-count="15">随机练习 15 题</button></div></div></div>`}
     <p class="small muted" style="margin-top:14px">复习规则：答对后按 1 → 3 → 7 → 14 → 30 天的间隔安排下次复习；连续答对 5 次后需再复习一轮即标记为掌握。答错则重置阶段，从 1 天后重新开始。</p>`;
   $('#wrongChapter')?.addEventListener('change', (e) => { state.wrongChapter = e.target.value; resolveRoute(); });
+}
+let wrongViewerSeq = 0;
+async function openWrongViewer(qid) {
+  const seq = ++wrongViewerSeq;
+  let data;
+  try { data = await api('/api/wrong-book'); } catch (err) { toast(err.message, 'error'); return; }
+  if (seq !== wrongViewerSeq) return;
+  let list = wrongFilteredItems(data);
+  let idx = list.findIndex((it) => Number(it.question.id) === Number(qid));
+  if (idx < 0) {
+    list = data.items || [];
+    idx = list.findIndex((it) => Number(it.question.id) === Number(qid));
+  }
+  state.wrongItems = list.map((it) => Number(it.question.id));
+  const it = idx >= 0 ? list[idx] : null;
+  if (!it) { closeModal(true); toast('该题已不在错题本中', 'warn'); return; }
+  const q = it.question;
+  const total = list.length;
+  const prev = total > 1 ? list[(idx - 1 + total) % total] : null;
+  const next = total > 1 ? list[(idx + 1) % total] : null;
+  const opts = (q.options || []).map((o) => `<div><span class="q-option-key">${esc(o.key)}</span>${esc(o.text)}</div>`).join('');
+  const nextText = it.status === 'mastered' ? `已掌握于 ${fmtDateTime(it.mastered_at)}` : (it.next_review_at ? `下次复习 ${fmtDateTime(it.next_review_at)}` : '可随时复习');
+  const pos = `第 ${idx + 1} / ${total} 题${state.wrongChapter ? ' · 当前筛选' : ''}`;
+  openModal('错题详情', `
+    <div class="wrong-viewer" data-wrong-viewer="1" data-qid="${q.id}">
+      <div class="wrong-nav" aria-label="错题切换">
+        <button type="button" class="btn soft sm" data-action="wrong-view" data-qid="${prev ? prev.question.id : ''}" ${prev ? '' : 'disabled'}>← 上一题</button>
+        <span class="wrong-nav-pos">${pos}</span>
+        <button type="button" class="btn soft sm" data-action="wrong-view" data-qid="${next ? next.question.id : ''}" ${next ? '' : 'disabled'}>下一题 →</button>
+      </div>
+      <div class="wrong-viewer-head">
+        ${it.due && it.status !== 'mastered' ? '<span class="badge orange">今日到期</span>' : (it.status === 'mastered' ? '<span class="badge green">已掌握</span>' : '<span class="badge gold">待复习</span>')}
+        <span class="badge">${esc(q.chapter_name || '未分类')}</span>
+        <span class="badge">${QTYPE_LABEL[q.question_type] || q.question_type}</span>
+        <span class="badge gray">复习阶段 ${it.stage} / 5</span>
+        <span class="tiny muted">${esc(q.source_name || '')}</span>
+      </div>
+      <div class="wrong-viewer-stem">${esc(q.stem)}</div>
+      <div class="wrong-schedule">
+        <span>收录 ${fmtDateTime(it.added_at)}</span><span>已复习 ${it.review_count} 次</span><span>连续答对 ${it.correct_streak} 次</span><span>${esc(nextText)}</span>
+      </div>
+      ${it.reason || it.note ? `<div class="wrong-note">${it.reason ? `错因：${esc(it.reason)}` : ''}${it.reason && it.note ? '\n' : ''}${it.note ? `笔记：${esc(it.note)}` : ''}</div>` : ''}
+      ${opts ? `<div class="q-options">${opts}</div>` : ''}
+      <div class="q-explain"><strong>参考答案：</strong>${esc((q.answer || []).join(' / ') || '—')}<br><strong>解析：</strong>${esc(q.explanation || '暂无解析')}</div>
+      <div class="wrong-actions">
+        <button class="btn primary sm" data-action="wrong-practice" data-qid="${q.id}">练习此题</button>
+        <button class="btn soft sm" data-action="wrong-edit" data-qid="${q.id}">编辑错因 / 笔记</button>
+        <button class="btn soft sm" data-action="ask-ai-wrong" data-qid="${q.id}">问 AI</button>
+        ${it.status === 'mastered' ? `<button class="btn soft sm" data-action="wrong-reset" data-qid="${q.id}">重新加入复习</button>` : `<button class="btn soft sm" data-action="wrong-mastered" data-qid="${q.id}">标记已掌握</button>`}
+        <button class="btn danger sm" data-action="wrong-delete" data-qid="${q.id}">移除</button>
+      </div>
+      <div class="modal-actions"><button class="btn primary sm" data-close-modal>关闭</button></div>
+    </div>`, { wide: true });
 }
 function openWrongEdit(qid, reason, note) {
   openModal('编辑错因与笔记', `
