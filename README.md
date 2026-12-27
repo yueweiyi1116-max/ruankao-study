@@ -53,7 +53,7 @@ python run.py --no-import        # 启动时不扫描 Markdown
 | 学习计划 | 四阶段计划与任务；每个任务可配置完成规则（章节笔记完成、章节练习/试卷测试达标、笔记+测试组合、手动确认），按日期/状态筛选；今日任务与计划页展示任务概述、完成条件、进度条、达标情况及“学习笔记分组/去章节练习/开始测试/详情与备注”入口；关联多章的笔记任务会把各章笔记归入同一分组链接；章节笔记由用户自主勾选，测试由交卷成绩自动判定，两者共同驱动任务自动勾选/取消与阶段、计划门禁完成/回退；任务详情支持保存学习备注，但备注不会替代完成条件 |
 | 答题记录 | 查看全部/已完成/进行中记录；进入结果页复盘；每次交卷后自动生成 AI 评价并归档，可按标题/评价状态查询历史考试；支持评价重新生成与失败重试；对主观题或整卷自评分；删除记录 |
 | 设置与数据 | 同步资料、导入自动化 JSON 资料包、导出全部数据 JSON、备份 SQLite 数据库文件、查看数据库统计 |
-| AI 答疑 | 右下角悬浮按钮随时呼出小窗，不离开当前页面即可提问，拖动标题栏可移动位置、拖动左上角手柄可自由调整大小；在知识点/题目/错题旁自动带入上下文，选中正文可引用提问；默认按需检索本地 SQLite（简单问题不检索，涉及教材/错题/题目或带入上下文时最多取 3 条并去重），也支持最多两轮工具调用；回答流式输出并展示可点击的「参考来源」，思考型模型的思考过程实时流式显示为可折叠「思考过程」，正式回答首片出现时只定位到回答开头、不跟随增长抢滚动条，支持常见 LaTeX 数学公式离线渲染；单次上游请求超时 240 秒，当前路由最大输出 8192 tokens；可保存多套 OpenAI 兼容 API 路由（地址/模型/密钥/参数），在设置页一键切换或单独测试；对话、思考过程与来源存入 SQLite，可回看、展开和删除；每次交卷后自动生成含薄弱点、阶段进步、强化建议与批评鼓励的 AI 评价并归档 |
+| AI 答疑 | 右下角悬浮按钮随时呼出小窗，不离开当前页面即可提问，拖动标题栏可移动位置、拖动左上角手柄可自由调整大小；在知识点/题目/错题旁自动带入上下文，选中正文可引用提问；默认按需检索本地 SQLite（简单问题不检索，涉及教材/错题/题目或带入上下文时最多取 3 条并去重），也支持最多两轮工具调用；回答流式输出并展示可点击的「参考来源」；每条路由可设思考模式：`auto` 下普通讲解/概念题/简单计算直接回答，复杂算法、编程、证明与多步推演保留深度思考，`on`/`off` 可强制开启或关闭；模型返回的思考过程实时流式显示为可折叠「思考过程」，正式回答首片出现时只定位到回答开头、不跟随增长抢滚动条，支持常见 LaTeX 数学公式离线渲染；单次上游请求超时 240 秒，当前路由最大输出 8192 tokens；可保存多套 OpenAI 兼容 API 路由（地址/模型/密钥/参数/检索方式/思考模式），在设置页一键切换或单独测试；对话、思考过程与来源存入 SQLite，可回看、展开和删除；每次交卷后自动生成含薄弱点、阶段进步、强化建议与批评鼓励的 AI 评价并归档 |
 
 答题交互：
 
@@ -273,23 +273,26 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 打开客户端左侧「设置与数据」→「AI 答疑」卡片：
 
 - **路由预设**：顶部列表显示所有已保存的 API 路由，每条包含名称、是否「当前生效」、可用状态、密钥来源、服务地址、模型、检索方式、回答温度与最大 tokens。每条路由有「测试」「编辑」，非当前路由还可「设为当前」或「删除」；当前生效路由不能删除，需先切换到其他路由。
-- **新建路由**：点击「+ 新建路由」，填写路由名称、服务地址 Base URL、模型名称、API Key、回答温度、最大输出 tokens、知识库检索方式，并可勾选「创建后立即设为当前生效路由」。例如可分别保存「本机 Qwen」「DeepSeek 官方」「通义千问网关」三套预设。
+- **新建路由**：点击「+ 新建路由」，填写路由名称、服务地址 Base URL、模型名称、API Key、回答温度、最大输出 tokens、知识库检索方式、思考模式，并可勾选「创建后立即设为当前生效路由」。例如可分别保存「本机 Qwen」「DeepSeek 官方」「通义千问网关」三套预设。
 - **当前路由表单**：路由列表下方的表单编辑的是当前生效路由。保存后新提问立即使用新的地址、模型、密钥与参数；已有对话的消息和来源仍在，继续追问时使用最新生效的路由。API Key 只保存在本机 SQLite 的 `ai_routes` 表中，保存后页面与接口都不会回显明文，编辑时留空表示不修改，勾选「清除此路由已保存的 API Key」或点击「清除已保存密钥」可删除数据库中的密钥。
 - **回答温度 / 最大输出 tokens**：控制回答风格与长度，新建路由默认 0.3 / 2000，可按路由分别设置（范围 64～8192）；当前本机路由已设为 0.3 / 8192，给思考过程和详细回答留出足够预算。
 - **知识库检索方式**：
   - `自动检索（auto，默认推荐）`：按需检索。普通概念/闲聊等简单问题不检索，直接由模型回答；涉及教材/考纲/知识点/错题/题目/试卷/考点，或会话已带入知识点/题目/错题上下文时，由后端先在本地数据库检索一次，最多取 3 条资料（标题去重后）注入系统提示，再由模型流式组织回答。若某条资料与问题关系较弱，模型可忽略它而不强行引用；兼容任意 OpenAI 兼容模型，没有多轮工具往返。
   - `工具调用（tools）`：把 8 个只读检索工具交给模型，由模型根据问题决定调用哪些工具；最多进行 2 轮工具调用，之后强制在不带 tools 的请求中基于已有资料生成最终回答。上游不支持 tools 时会自动降级为自动检索。
   - `关闭检索（off）`：不检索本地资料、不展示来源，只使用当前带入的上下文与对话历史。
+- **思考模式**（可随路由分别保存，设置页可切换）：
+  - `auto（默认）`：按题型与上下文自动决定。普通概念讲解、简单计算、寒暄等默认关闭深度思考，由模型直接回答（不把思考 token 花在简单问题上，首字更快）；涉及复杂算法/编程/证明/多步推演（如动态规划、时间复杂度分析、代码输出、推导证明等）时保留深度思考；带入知识点/题目/错题上下文且问题要求解释、步骤、计算或辨析时也会保留。`on` 强制请求模型开启深度思考；`off` 对所有问题关闭深度思考。
+  - 关闭思考通过向 OpenAI 兼容请求附加 `chat_template_kwargs: {enable_thinking: false}` 实现；上游不支持该参数时会自动回退为普通请求，不会报错。若模型仍自行返回了 `reasoning_content`，系统始终如实实时透传并保存到可折叠「思考过程」，不会丢弃。
 - 点击「保存 AI 配置」保存当前路由；「测试连接」测试当前生效路由。每条路由旁的「测试」只测试该路由保存的地址、模型与密钥，不切换当前路由。
 
-也可用环境变量覆盖当前生效配置（环境变量优先）：`STUDY_AI_BASE_URL`、`STUDY_AI_MODEL`、`STUDY_AI_API_KEY`（或 `DEEPSEEK_API_KEY`）、`STUDY_AI_RETRIEVAL_MODE`（`auto` / `tools` / `off`）。路由列表「测试」按钮显式指定路由，不受环境变量覆盖。其中 `localhost`、`127.0.0.1`、`::1` 的本机模型服务允许不填 Key；默认 DeepSeek 地址则必须配置密钥后才会标记为“接口已配置”。
+也可用环境变量覆盖当前生效配置（环境变量优先）：`STUDY_AI_BASE_URL`、`STUDY_AI_MODEL`、`STUDY_AI_API_KEY`（或 `DEEPSEEK_API_KEY`）、`STUDY_AI_RETRIEVAL_MODE`（`auto` / `tools` / `off`）、`STUDY_AI_THINKING_MODE`（`auto` / `on` / `off`）、`STUDY_AI_TIMEOUT`。路由列表「测试」按钮显式指定路由，不受环境变量覆盖。其中 `localhost`、`127.0.0.1`、`::1` 的本机模型服务允许不填 Key；默认 DeepSeek 地址则必须配置密钥后才会标记为“接口已配置”。
 
 - **严格对话模板兼容**：发送给模型前，后端会把系统角色提示、带入的资料上下文、检索证据与工具使用说明合并为开头唯一一条 `system` 消息，其余 user / assistant / tool 消息保持原顺序。这样可兼容 Qwen 等只允许 `system` 位于首位的本地聊天模板，避免 `Jinja Exception: System message must be at the beginning`。
 
 ### AI 接口连接方式
 
 - **不走浏览器直连**：网页只请求本机后端 `http://127.0.0.1:8765/api/ai/...`；API Key 保存在本机 SQLite 的 `ai_routes` 表（或环境变量），保存后不再回传到页面，由本机 Python 后端代为调用服务商。
-- **OpenAI 兼容协议**：`backend/ai.py` 把服务地址拼成 `{Base URL}/chat/completions`（如果 Base URL 已以 `/chat/completions` 结尾则直接使用），以 `POST` 发送 JSON：`model`、`messages`、`temperature`、`max_tokens`、`stream: true`；连接测试仍使用非流式请求（`max_tokens=64`）。非空密钥通过 `Authorization: Bearer <API Key>` 请求头发送。对话接口通过本机后端的 SSE 流把增量文本实时转发给网页；同时兼容忽略 `stream` 参数直接返回完整 JSON 的服务，并读取 `choices[0].message.content` 作为回答，单次上游请求超时 240 秒（`STUDY_AI_TIMEOUT` 可覆盖）。当前生效路由最大输出 8192 tokens，思考型模型的思考 token 与正式回答共用这一预算。
+- **OpenAI 兼容协议**：`backend/ai.py` 把服务地址拼成 `{Base URL}/chat/completions`（如果 Base URL 已以 `/chat/completions` 结尾则直接使用），以 `POST` 发送 JSON：`model`、`messages`、`temperature`、`max_tokens`、`stream: true`，并在思考模式需要关闭深度思考时附带 `chat_template_kwargs: {enable_thinking: false}`；连接测试仍使用非流式请求（`max_tokens=64`）。非空密钥通过 `Authorization: Bearer <API Key>` 请求头发送。对话接口通过本机后端的 SSE 流把增量文本实时转发给网页；同时兼容忽略 `stream` 参数直接返回完整 JSON 的服务，并读取 `choices[0].message.content` 作为回答，单次上游请求超时 240 秒（`STUDY_AI_TIMEOUT` 可覆盖）。当前生效路由最大输出 8192 tokens，思考型模型的思考 token 与正式回答共用这一预算。
 - **默认服务商**：默认 `Base URL = https://api.deepseek.com/v1`、`model = deepseek-chat`，即 DeepSeek 的 OpenAI 兼容接口；也可改成任何提供相同协议的服务（OpenAI、其他云厂商、Ollama/vLLM 等本机兼容服务）。
 - **按需检索本地数据库**：`backend/retrieval.py` 使用只读连接（`PRAGMA query_only=ON`）在 SQLite 中检索四类资料：知识点、题库题目、错题本和学习资料。检索基于关键词与 2/3-gram 模糊匹配并评分，结果包含类型/编号/标题/章节/片段；`auto` 模式只在问题需要本地资料时检索，不是向量库、也没有预建全量索引。检索结果会按标题去重（忽略“错题：”等前缀与近似重复），并带 `[1]`、`[2]` 等编号作为模型回答的证据；`auto` 模式只把本次检索到的前 3 条作为参考来源返回，`tools` 模式把模型通过工具收集到的来源（最多 6 条）返回。
 - **模型工具**：`tools` 模式暴露 8 个只读工具：`search_knowledge`、`search_questions`、`search_documents`、`search_wrong`、`get_knowledge`、`get_question`、`get_document`、`get_wrong`。模型可自主发起工具调用，最多循环 2 轮；超过轮数后以不带 tools 的最终请求强制生成回答。单条工具结果超过 8000 字符会截断后反馈给模型；工具只能查询，不能修改数据库。非法参数会作为工具错误返回给模型继续处理，HTTP 400/422 类“不支持 tools”会自动降级为 `auto`。
@@ -300,7 +303,7 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 ### 切换模型与自选 API 路由
 
 - **切换模型后仍可使用**：检索完全发生在本地 Python 后端与 SQLite 中，不依赖某个云厂商，也不会因为更换模型而失效。`auto` 与 `off` 对任意 OpenAI 兼容模型都可用；`tools` 需要模型支持 Function Calling，不支持时会自动降级到 `auto`。
-- **多套路由预设**：在「设置与数据 → AI 答疑 → 路由预设」可保存多套 OpenAI 兼容服务配置，每套独立维护 `Base URL + 模型名称 + API Key + 温度 + max_tokens + 检索方式`。点击「设为当前」后立即切换生效路由；当前路由的表单与「测试连接」操作当前生效路由，每条路由的「测试」则验证该条保存的配置。页面刷新后切换结果保持不变。
+- **多套路由预设**：在「设置与数据 → AI 答疑 → 路由预设」可保存多套 OpenAI 兼容服务配置，每套独立维护 `Base URL + 模型名称 + API Key + 温度 + max_tokens + 检索方式 + 思考模式`。点击「设为当前」后立即切换生效路由；当前路由的表单与「测试连接」操作当前生效路由，每条路由的「测试」则验证该条保存的配置。页面刷新后切换结果保持不变。
 - **对话与路由的关系**：路由在每次发送消息时由后端读取当前生效配置，所以同一对话在切换模型后可以继续追问，新消息会发往新的地址与模型；检索仍在本地完成。对话的上下文快照与历史不受路由切换影响。
 - **可自选路由地址**：Base URL 可指向 DeepSeek、OpenAI、其他云厂商、本机 Ollama / vLLM，或 One-API / New API 之类的统一网关。本系统负责保存预设并转发 OpenAI 兼容的 Chat Completions 请求，支持 SSE 流式输出；不内置多提供商专属协议、不支持自定义请求头或额外请求体参数。
 - **边界**：同一时刻只有一条生效路由；切换是手动操作，不按任务自动选路，也没有失败自动重试到另一条路由或熔断切换。需要统一网关、负载均衡或自动故障转移时，可在外部兼容网关配置，再让本系统指向该网关。每条路由可单独测试；测试不会修改当前生效路由。
@@ -347,7 +350,7 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 
 ### 接口与数据
 
-- 路由预设存在 `ai_routes` 表（名称、`base_url`、`model`、密钥、温度、`max_tokens`、`retrieval_mode`、时间），`settings` 表中的 `ai_active_route_id` 指向当前生效路由；旧版本保存在 `settings` 里的单路由 AI 配置会在首次启动时自动迁移为路由 #1，并保留原有地址、模型、参数与密钥。
+- 路由预设存在 `ai_routes` 表（名称、`base_url`、`model`、密钥、温度、`max_tokens`、`retrieval_mode`、`thinking_mode`、时间），`settings` 表中的 `ai_active_route_id` 指向当前生效路由；旧数据库启动时会自动补上 `thinking_mode` 列（默认 `auto`）。旧版本保存在 `settings` 里的单路由 AI 配置会在首次启动时自动迁移为路由 #1，并保留原有地址、模型、参数与密钥。
 - 会话存在 `ai_conversations` 表，消息存在 `ai_messages` 表，记录上下文类型/引用/标签/快照、角色、内容、思考过程（`reasoning` 字段）和时间；助手消息的来源编号保存在 `sources_json` 字段；旧数据库启动时会自动补上 `reasoning` 列。
 - 后端接口：`GET/POST /api/ai/conversations`、`GET/DELETE /api/ai/conversations/{id}`、`POST /api/ai/conversations/{id}/messages`、`POST /api/ai/conversations/{id}/messages/stream`（SSE 流式问答）、`POST /api/ai/test`、`GET /api/ai/sources/{type}/{id}`；多路由接口：`GET/POST /api/ai/routes`、`PUT /api/ai/routes/{id}`、`DELETE /api/ai/routes/{id}`、`POST /api/ai/routes/{id}/activate`、`POST /api/ai/routes/{id}/test`；`GET /api/settings` 只返回 `ai_api_key_set`、来源、当前路由摘要与路由数量，不返回密钥明文。
 - 消息接口返回的助手消息带 `sources` 数组，每项含 `index/type/id/title/chapter/snippet`；点击来源时按类型（`knowledge` / `question` / `document` / `wrong`）与编号读取原文详情；同时返回 `reasoning` 文本，SSE 流式接口额外发送 `reasoning` 事件（`delta.content` 为思考增量）。
@@ -362,10 +365,11 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 - AI 答疑后端集成测试 `.e2e/test-ai-backend.py` 全部通过：使用本地模拟 OpenAI 兼容服务验证配置保存与密钥不回显、连接测试、知识点/错题/题目上下文快照、消息落库、上游错误处理与自动清理。
 - AI 答疑浏览器端到端测试 `.e2e/round-03-ai.mjs` 通过：验证设置页保存与测试连接、知识点/错题/题目入口在当前页打开小窗并带入上下文、两轮对话与历史携带、错误后恢复、历史列表、小窗展开为完整页面、页面内删除确认与新对话；另验证悬浮按钮开关、选中文字气泡引用、小窗会话 localStorage 记忆与刷新恢复；全程无原生弹窗、页面脚本错误或密钥回显。
 - AI 流式后端测试 `.e2e/test-ai-stream.py` 全部通过：使用本地模拟 SSE 服务验证页面/小窗共用流式接口的增量文本、来源落库、思考片段经 `reasoning` SSE 实时透传并落库且与正文分离、无工具最终回答、工具调用轮次上限与工具结果截断、流式错误反馈及兼容非流式上游。
+- AI 思考模式测试 `.e2e/test-ai-thinking.py` 全部通过（本地模拟服务）：`thinking_mode` 取值校验与路由/设置保存回显；`auto` 简单题不检索、不注入证据且显式关闭模型思考；普通计算题不自动检索、默认直接回答；复杂算法题保留深度思考；涉及教材/考点时自动检索且来源最多 3 条并按标题去重；知识点上下文中的“继续”触发按需检索但简单追问不思考；`on`/`off` 强制开关；流式 `thinking` 阶段、`reasoning` 增量与 `done` 中的完整思考过程；思考过程持久化且与正式回答分离。
 - AI 按需检索测试 `.e2e/test-ai-retrieval.py` 全部通过：只读连接下的跨库检索与 scope 过滤、跨库标题去重、`auto` 最多返回 3 条去重来源、简单问题不检索也不注入证据、带知识点/题目/错题/教材/考点上下文时触发检索、弱相关资料可忽略、8 个工具定义与执行、四类来源详情接口、`off` 不检索、`tools` 多轮工具调用及不支持 tools 时降级、非法工具参数继续处理、切换模型后仍返回来源。
 - AI 检索浏览器端到端测试 `.e2e/round-04-retrieval.mjs` 通过：设置页保存/回显检索模式，知识点小窗提问后展示参考来源，点击来源打开原文详情，切换到 tools 模式并刷新后保持设置与来源记录。此前使用真实本机兼容模型已验证能回答并返回来源；本轮使用当前生效的 `Qwen3.5-9B` 真实模型验证了简单问题不检索、思考过程实时透传与回答正常。
 - 多路由后端测试 `.e2e/test-ai-routes.py` 通过（临时数据库 + 本机模拟服务，53 项断言）：旧 settings 自动迁移、密钥保存/清除/不回显、路由 CRUD 与参数校验、名称唯一、单一生效、设置接口兼容、对指定保存路由测试连接、按路由使用自己的模型与密钥、当前路由不可删除等。
-- 多路由浏览器端到端测试 `.e2e/round-05-routes.mjs` 通过：在设置页新建并激活路由 A、单独测试、通过小窗对话验证请求走 A；新建未激活路由 B、独立测试、UI 切换为 B 后对话使用 B；编辑当前路由改名称与模型且密钥留空保留原密钥，验证编辑后测试与新对话使用新模型与原密钥；通过页面内确认删除非当前路由、切回原始路由后删除临时路由；清理后回到原始路由与配置。
+- 多路由浏览器端到端测试 `.e2e/round-05-routes.mjs` 通过：在设置页新建并激活路由 A（思考模式 on）、单独测试、通过小窗对话验证请求走 A；新建未激活路由 B（auto）、独立测试、UI 切换为 B 后对话使用 B；编辑当前路由改名称与模型、思考模式改为 off 且密钥留空保留原密钥；设置页单独切换思考模式并保存回显；通过页面内确认删除非当前路由、切回原始路由后删除临时路由；清理后回到原始路由与配置。
 - 交卷后 AI 评价与归档后端测试 `.e2e/test-ai-evaluation.py` 通过：归档建表与旧数据回填、快照与阶段对比、评价生成/校验/失败记录、改分后 stale 标记、归档筛选与权限边界，以及关闭深度思考参数、仅思考过程拒绝保存、参数不兼容回退和输出清洗。
 - 交卷后 AI 评价浏览器端到端测试 `.e2e/round-06-evaluation.mjs` 通过：模拟 AI 路由下交卷自动生成含五个部分的评价、薄弱章节与阶段对比展示、失败重试、改分后 stale 与重新生成、归档接口按标题/评价状态查询、历史页筛选与查看入口；同时验证快速切题时会等待作答保存完成。测试结束后自动清理临时路由/会话并恢复原生效路由。
 - AI 小窗拖拽调整测试 `.e2e/round-07-dock-resize.mjs` 通过：Edge Headless 真实鼠标拖拽左上角手柄放大/缩小、右上角锚点与视口边界/最小尺寸限制、`localStorage` 尺寸持久化、刷新后恢复、方向键微调、`Home` 与双击复位、移动端断点隐藏手柄并清除内联尺寸；全程无页面脚本错误。
@@ -407,6 +411,7 @@ python .e2e\test-ai-backend.py
 python .e2e\test-ai-retrieval.py
 python .e2e\test-ai-stream.py
 python .e2e\test-ai-routes.py
+python .e2e\test-ai-thinking.py
 python .e2e\test-ai-evaluation.py
 python .e2e\test-plan-automation.py
 python .e2e\test-auto-plan-ingest.py
@@ -419,5 +424,5 @@ python .e2e\cleanup.py
 - 当前题库为现有 Markdown 资料的导入结果，AI 生成的题目/原文整理标注为资料内容，不等同于官方真题原文；如发现题目或解析问题，可在题库/知识点/资料页直接编辑修正。
 - 页面服务只监听 `127.0.0.1`，不对外网开放；请勿用公网暴露方式共享。
 - AI 答疑为可选功能：API Key 仅保存在本机 SQLite，但本机数据库文件本身未加密，请妥善保管 `data/study.db` 及备份文件。使用 AI 时，提问与上下文会通过 HTTPS/HTTP 发送到你配置的服务商。
-- 测试脚本 `.e2e/test-ai-backend.py`、`.e2e/test-ai-retrieval.py`、`.e2e/test-ai-stream.py`、`.e2e/test-ai-routes.py`、`.e2e/test-ai-evaluation.py`、`.e2e/test-plan-automation.py`、`.e2e/test-auto-plan-ingest.py`、`.e2e/round-03-ai.mjs` 至 `.e2e/round-06-evaluation.mjs`、`.e2e/round-14-ai-stream.mjs` 及 `.e2e/round-15-ai-scroll-math.mjs` 使用本地模拟服务或临时数据库，不需要真实 API Key；其中 `round-14-ai-stream.mjs` 与 `round-15-ai-scroll-math.mjs` 会临时切换 AI 路由并在结束后恢复原生效路由。`.e2e/round-07-dock-resize.mjs`、`.e2e/round-08-dock-move.mjs` 只读取本地页面与服务健康接口，不修改题库或设置。`round-10-plan-progress.mjs` 通过运行中的本机服务创建临时计划/任务/测试会话并在结束后清理，执行时会短暂修改第 4 章笔记完成状态再恢复；`round-12-plan-restart.mjs` 会短暂修改第 1 章笔记完成状态、创建并清理临时错题/会话；`round-13-notes-group.mjs` 会临时创建一个今日计划/多章节任务并在结束后删除，执行时今日任务会短暂变为 3 项；请避免与其他用户操作同时运行。浏览器测试会自动恢复 AI 生效路由与设置并清理测试路由、测试会话。
+- 测试脚本 `.e2e/test-ai-backend.py`、`.e2e/test-ai-retrieval.py`、`.e2e/test-ai-stream.py`、`.e2e/test-ai-routes.py`、`.e2e/test-ai-thinking.py`、`.e2e/test-ai-evaluation.py`、`.e2e/test-plan-automation.py`、`.e2e/test-auto-plan-ingest.py`、`.e2e/round-03-ai.mjs` 至 `.e2e/round-06-evaluation.mjs`、`.e2e/round-14-ai-stream.mjs` 及 `.e2e/round-15-ai-scroll-math.mjs` 使用本地模拟服务或临时数据库，不需要真实 API Key；其中 `round-14-ai-stream.mjs` 与 `round-15-ai-scroll-math.mjs` 会临时切换 AI 路由并在结束后恢复原生效路由。`.e2e/round-07-dock-resize.mjs`、`.e2e/round-08-dock-move.mjs` 只读取本地页面与服务健康接口，不修改题库或设置。`round-10-plan-progress.mjs` 通过运行中的本机服务创建临时计划/任务/测试会话并在结束后清理，执行时会短暂修改第 4 章笔记完成状态再恢复；`round-12-plan-restart.mjs` 会短暂修改第 1 章笔记完成状态、创建并清理临时错题/会话；`round-13-notes-group.mjs` 会临时创建一个今日计划/多章节任务并在结束后删除，执行时今日任务会短暂变为 3 项；请避免与其他用户操作同时运行。浏览器测试会自动恢复 AI 生效路由与设置并清理测试路由、测试会话。`round-05-routes.mjs` 使用独立的 Edge 调试端口与 profile，并在清理时通过 `taskkill /T` 关闭整个测试浏览器进程树。
 - 若修改了 `backend/server.py` 等后端代码，需要重启 `python run.py` 才会生效；仅修改前端静态文件刷新页面即可。

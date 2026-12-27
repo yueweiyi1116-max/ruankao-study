@@ -2488,6 +2488,7 @@ def start_task_test(conn: sqlite3.Connection, task_id: int, data: dict[str, Any]
 # ---------- 设置 / AI 路由 / 统计 / 仪表盘 ----------
 
 AI_RETRIEVAL_MODES = {"auto", "tools", "off"}
+AI_THINKING_MODES = {"auto", "on", "off"}
 
 
 def _ai_env_key() -> str:
@@ -2529,6 +2530,7 @@ def _ai_routes_table_sql() -> str:
         temperature REAL NOT NULL DEFAULT 0.3,
         max_tokens INTEGER NOT NULL DEFAULT 2000,
         retrieval_mode TEXT NOT NULL DEFAULT 'auto',
+        thinking_mode TEXT NOT NULL DEFAULT 'auto',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
@@ -2544,6 +2546,7 @@ def _mirror_ai_route(conn: sqlite3.Connection, route: Any) -> None:
         "ai_temperature": str(row.get("temperature", AI_DEFAULT_TEMPERATURE)),
         "ai_max_tokens": str(row.get("max_tokens", AI_DEFAULT_MAX_TOKENS)),
         "ai_retrieval_mode": str(row.get("retrieval_mode") or "auto"),
+        "ai_thinking_mode": str(row.get("thinking_mode") or "auto"),
         "ai_active_route_id": str(row.get("id") or ""),
     }
     for key, value in values.items():
@@ -2559,6 +2562,9 @@ def _ai_routes_ready(conn: sqlite3.Connection) -> None:
     """确保多路由表存在，并把旧版单份 settings 配置自动迁移成默认路由。"""
     conn.execute(_ai_routes_table_sql())
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_routes_name ON ai_routes(name)")
+    route_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_routes)").fetchall()}
+    if "thinking_mode" not in route_cols:
+        conn.execute("ALTER TABLE ai_routes ADD COLUMN thinking_mode TEXT NOT NULL DEFAULT 'auto'")
     first = conn.execute("SELECT id FROM ai_routes ORDER BY id LIMIT 1").fetchone()
     if first is None:
         stored = {
@@ -2585,11 +2591,14 @@ def _ai_routes_ready(conn: sqlite3.Connection) -> None:
         mode = str(stored.get("ai_retrieval_mode") or "auto").strip()
         if mode not in AI_RETRIEVAL_MODES:
             mode = "auto"
+        thinking_mode = str(stored.get("ai_thinking_mode") or "auto").strip()
+        if thinking_mode not in AI_THINKING_MODES:
+            thinking_mode = "auto"
         ts = now_ts()
         cur = conn.execute(
-            "INSERT INTO ai_routes(name,base_url,model,api_key,temperature,max_tokens,retrieval_mode,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (_derive_ai_route_name(base, model), base, model, key, temperature, max_tokens, mode, ts, ts),
+            "INSERT INTO ai_routes(name,base_url,model,api_key,temperature,max_tokens,retrieval_mode,thinking_mode,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (_derive_ai_route_name(base, model), base, model, key, temperature, max_tokens, mode, thinking_mode, ts, ts),
         )
         rid = int(cur.lastrowid)
         conn.execute(
@@ -2673,6 +2682,7 @@ def _public_ai_route(row: Any, active_id: int) -> dict[str, Any]:
         "temperature": route.get("temperature", AI_DEFAULT_TEMPERATURE),
         "max_tokens": route.get("max_tokens", AI_DEFAULT_MAX_TOKENS),
         "retrieval_mode": route.get("retrieval_mode") or "auto",
+        "thinking_mode": route.get("thinking_mode") or "auto",
         "is_active": int(route["id"]) == int(active_id),
         "api_key_set": key_set,
         "api_key_source": key_source,
@@ -2775,6 +2785,14 @@ def _validate_ai_route_data(data: dict[str, Any], existing: dict[str, Any] | Non
     if mode not in AI_RETRIEVAL_MODES:
         raise ApiError("知识库检索模式不支持")
 
+    thinking_raw = pick("thinking_mode", "ai_thinking_mode")
+    if thinking_raw is None:
+        thinking_mode = str(ex.get("thinking_mode") or "auto").strip()
+    else:
+        thinking_mode = str(thinking_raw or "auto").strip()
+    if thinking_mode not in AI_THINKING_MODES:
+        raise ApiError("深度思考模式不支持")
+
     api_key = str(ex.get("api_key") or "")
     if data.get("clear_api_key") or data.get("ai_api_key_clear"):
         api_key = ""
@@ -2798,6 +2816,7 @@ def _validate_ai_route_data(data: dict[str, Any], existing: dict[str, Any] | Non
         "temperature": temperature,
         "max_tokens": max_tokens,
         "retrieval_mode": mode,
+        "thinking_mode": thinking_mode,
     }
 
 
@@ -2817,11 +2836,11 @@ def create_ai_route(conn: sqlite3.Connection, data: dict[str, Any] | None) -> di
     _check_ai_route_name(conn, fields["name"])
     ts = now_ts()
     cur = conn.execute(
-        "INSERT INTO ai_routes(name,base_url,model,api_key,temperature,max_tokens,retrieval_mode,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO ai_routes(name,base_url,model,api_key,temperature,max_tokens,retrieval_mode,thinking_mode,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
         (
             fields["name"], fields["base_url"], fields["model"], fields["api_key"],
-            fields["temperature"], fields["max_tokens"], fields["retrieval_mode"], ts, ts,
+            fields["temperature"], fields["max_tokens"], fields["retrieval_mode"], fields["thinking_mode"], ts, ts,
         ),
     )
     rid = int(cur.lastrowid)
@@ -2850,11 +2869,12 @@ def update_ai_route(conn: sqlite3.Connection, route_id: int, data: dict[str, Any
     fields = _validate_ai_route_data(data, existing)
     _check_ai_route_name(conn, fields["name"], int(route_id))
     conn.execute(
-        "UPDATE ai_routes SET name=?,base_url=?,model=?,api_key=?,temperature=?,max_tokens=?,retrieval_mode=?,updated_at=? "
+        "UPDATE ai_routes SET name=?,base_url=?,model=?,api_key=?,temperature=?,max_tokens=?,retrieval_mode=?,thinking_mode=?,updated_at=? "
         "WHERE id=?",
         (
             fields["name"], fields["base_url"], fields["model"], fields["api_key"],
-            fields["temperature"], fields["max_tokens"], fields["retrieval_mode"], now_ts(), int(route_id),
+            fields["temperature"], fields["max_tokens"], fields["retrieval_mode"], fields["thinking_mode"],
+            now_ts(), int(route_id),
         ),
     )
     updated = conn.execute("SELECT * FROM ai_routes WHERE id=?", (int(route_id),)).fetchone()
@@ -2913,9 +2933,13 @@ def get_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     result["ai_temperature"] = str(route["temperature"] if route["temperature"] is not None else AI_DEFAULT_TEMPERATURE)
     result["ai_max_tokens"] = str(route["max_tokens"] if route["max_tokens"] is not None else AI_DEFAULT_MAX_TOKENS)
     result["ai_retrieval_mode"] = str(route["retrieval_mode"] or "auto")
+    result["ai_thinking_mode"] = str(route["thinking_mode"] or "auto")
     env_retrieval = str(os.environ.get("STUDY_AI_RETRIEVAL_MODE", "") or "").strip()
     if env_retrieval in AI_RETRIEVAL_MODES:
         result["ai_retrieval_mode"] = env_retrieval
+    env_thinking = str(os.environ.get("STUDY_AI_THINKING_MODE", "") or "").strip()
+    if env_thinking in AI_THINKING_MODES:
+        result["ai_thinking_mode"] = env_thinking
     if not str(result.get("ai_base_url") or "").strip():
         result["ai_base_url"] = AI_DEFAULT_BASE_URL
     if not str(result.get("ai_model") or "").strip():
@@ -2951,6 +2975,7 @@ def update_settings(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str,
         "ai_temperature": "temperature",
         "ai_max_tokens": "max_tokens",
         "ai_retrieval_mode": "retrieval_mode",
+        "ai_thinking_mode": "thinking_mode",
     }
     for key in non_ai_allowed:
         if key not in data:
@@ -2982,11 +3007,12 @@ def update_settings(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str,
         if str(existing.get("name") or "").strip() == old_auto_name and not route_data.get("name"):
             fields["name"] = _derive_ai_route_name(fields["base_url"], fields["model"])
         conn.execute(
-            "UPDATE ai_routes SET name=?,base_url=?,model=?,api_key=?,temperature=?,max_tokens=?,retrieval_mode=?,updated_at=? "
+            "UPDATE ai_routes SET name=?,base_url=?,model=?,api_key=?,temperature=?,max_tokens=?,retrieval_mode=?,thinking_mode=?,updated_at=? "
             "WHERE id=?",
             (
                 fields["name"], fields["base_url"], fields["model"], fields["api_key"],
-                fields["temperature"], fields["max_tokens"], fields["retrieval_mode"], now_ts(), int(existing["id"]),
+                fields["temperature"], fields["max_tokens"], fields["retrieval_mode"], fields["thinking_mode"],
+                now_ts(), int(existing["id"]),
             ),
         )
         row = conn.execute("SELECT * FROM ai_routes WHERE id=?", (int(existing["id"]),)).fetchone()

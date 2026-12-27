@@ -497,6 +497,12 @@ function aiRetrievalModeLabel(mode) {
   return '自动检索';
 }
 
+function aiThinkingModeLabel(mode) {
+  if (mode === 'on') return '始终开启';
+  if (mode === 'off') return '始终关闭';
+  return '自动判断';
+}
+
 function renderAiRouteManager(routes) {
   const items = Array.isArray(routes) ? routes : [];
   const active = items.find((r) => r.is_active);
@@ -514,7 +520,7 @@ function renderAiRouteManager(routes) {
           ${r.is_active ? '<span class="badge gold">当前生效</span>' : ''}
           ${configureBadge}${keyBadge}
         </div>
-        <div class="ai-route-meta">${esc(r.base_url || '')} · <b>${esc(r.model || '')}</b> · ${esc(aiRetrievalModeLabel(r.retrieval_mode))} · 温度 ${esc(r.temperature ?? '0.3')} · 最多 ${esc(r.max_tokens ?? '2000')} tokens</div>
+        <div class="ai-route-meta">${esc(r.base_url || '')} · <b>${esc(r.model || '')}</b> · ${esc(aiRetrievalModeLabel(r.retrieval_mode))} · 思考 ${esc(aiThinkingModeLabel(r.thinking_mode))} · 温度 ${esc(r.temperature ?? '0.3')} · 最多 ${esc(r.max_tokens ?? '2000')} tokens</div>
         <div class="ai-route-status" id="ai-route-test-${Number(r.id)}"></div>
       </div>
       <div class="btn-row ai-route-actions">
@@ -548,6 +554,7 @@ function renderAiSettingsCard(settings, routes = []) {
     ? `<div class="ai-env-note">以下项当前由环境变量覆盖：${esc(sourceParts.join('、'))}（STUDY_AI_BASE_URL / STUDY_AI_MODEL / STUDY_AI_API_KEY 或 DEEPSEEK_API_KEY）。保存的值会在环境变量移除后生效。</div>`
     : '';
   const retrievalMode = ['auto', 'tools', 'off'].includes(s.ai_retrieval_mode) ? s.ai_retrieval_mode : 'auto';
+  const thinkingMode = ['auto', 'on', 'off'].includes(s.ai_thinking_mode) ? s.ai_thinking_mode : 'auto';
   const keyBadge = keySet
     ? `<span class="badge green">已保存密钥${s.ai_api_key_source === 'env' ? '（环境变量）' : ''}</span>`
     : `<span class="badge gray">未设置密钥</span>`;
@@ -578,6 +585,15 @@ function renderAiSettingsCard(settings, routes = []) {
           </select>
           <div class="tiny muted" style="margin-top:5px">检索只读取本机 SQLite 中的知识点、题库、错题本与学习资料。自动模式兼容所有 OpenAI 兼容模型；工具模式在模型不支持时会自动退回普通检索。也可用环境变量 <code>STUDY_AI_RETRIEVAL_MODE</code> 覆盖。</div>
         </div>
+        <div class="field span-2">
+          <label>深度思考模式</label>
+          <select class="input" id="set-ai-thinking">
+            <option value="auto" ${thinkingMode === 'auto' ? 'selected' : ''}>自动判断（推荐：概念/常规问答关闭思考，计算/代码/算法题才深入思考）</option>
+            <option value="on" ${thinkingMode === 'on' ? 'selected' : ''}>始终开启（模型支持时流式显示可折叠的思考过程）</option>
+            <option value="off" ${thinkingMode === 'off' ? 'selected' : ''}>始终关闭（最快，直接生成回答）</option>
+          </select>
+          <div class="tiny muted" style="margin-top:5px">关闭思考时会向模型发送 <code>chat_template_kwargs.enable_thinking=false</code>（Qwen3.5 等支持）；服务不认识该参数时自动回退普通请求。也可用环境变量 <code>STUDY_AI_THINKING_MODE</code> 覆盖。</div>
+        </div>
       </div>
       <div class="btn-row" style="margin-top:12px">
         <button type="submit" class="btn primary">保存 AI 配置</button>
@@ -592,8 +608,9 @@ function renderAiSettingsCard(settings, routes = []) {
 function openAiRouteForm(routeId) {
   const route = (state.aiRoutes || []).find((r) => Number(r.id) === Number(routeId));
   const editing = !!route;
-  const r = route || { name: '', base_url: '', model: '', temperature: 0.3, max_tokens: 2000, retrieval_mode: 'auto' };
+  const r = route || { name: '', base_url: '', model: '', temperature: 0.3, max_tokens: 2000, retrieval_mode: 'auto', thinking_mode: 'auto' };
   const mode = ['auto', 'tools', 'off'].includes(r.retrieval_mode) ? r.retrieval_mode : 'auto';
+  const thinkingMode = ['auto', 'on', 'off'].includes(r.thinking_mode) ? r.thinking_mode : 'auto';
   const canClear = editing && r.api_key_set && r.api_key_source === 'db';
   openModal(editing ? '编辑 AI 路由' : '新建 AI 路由', `
     <form id="ai-route-form" data-route-id="${editing ? Number(r.id) : ''}">
@@ -610,6 +627,14 @@ function openAiRouteForm(routeId) {
             <option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动检索（推荐：一次检索本地资料后流式回答，兼容任意模型）</option>
             <option value="tools" ${mode === 'tools' ? 'selected' : ''}>工具调用（模型自主查资料，最多两轮；需要模型支持 tools）</option>
             <option value="off" ${mode === 'off' ? 'selected' : ''}>关闭检索（只使用当前上下文与对话记录）</option>
+          </select>
+        </div>
+        <div class="field span-2">
+          <label>深度思考模式</label>
+          <select class="input" id="route-thinking">
+            <option value="auto" ${thinkingMode === 'auto' ? 'selected' : ''}>自动判断（推荐：简单问题关闭思考，复杂计算/代码/算法题开启）</option>
+            <option value="on" ${thinkingMode === 'on' ? 'selected' : ''}>始终开启（模型支持时显示可折叠思考过程）</option>
+            <option value="off" ${thinkingMode === 'off' ? 'selected' : ''}>始终关闭（最快，直接回答）</option>
           </select>
         </div>
         ${canClear ? `<div class="field span-2"><label class="ai-check"><input type="checkbox" id="route-clear-key"> 清除此路由已保存的 API Key</label></div>` : ''}
@@ -631,6 +656,7 @@ async function submitAiRouteForm(form) {
     temperature: Number($('#route-temp').value || 0.3),
     max_tokens: Number($('#route-tokens').value || 2000),
     retrieval_mode: ($('#route-retrieval') && $('#route-retrieval').value) || 'auto',
+    thinking_mode: ($('#route-thinking') && $('#route-thinking').value) || 'auto',
   };
   const key = $('#route-key').value.trim();
   if (key) payload.api_key = key;
@@ -717,6 +743,7 @@ async function submitAiSettingsForm(form) {
     ai_temperature: Number($('#set-ai-temp').value || 0.3),
     ai_max_tokens: Number($('#set-ai-tokens').value || 2000),
     ai_retrieval_mode: ($('#set-ai-retrieval') && $('#set-ai-retrieval').value) || 'auto',
+    ai_thinking_mode: ($('#set-ai-thinking') && $('#set-ai-thinking').value) || 'auto',
   };
   const key = $('#set-ai-key').value.trim();
   if (key) payload.ai_api_key = key;

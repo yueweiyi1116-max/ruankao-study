@@ -25,6 +25,7 @@ CONTEXT_TYPES = {"none", "knowledge", "question", "wrong"}
 MAX_USER_CHARS = 8000
 MAX_CONTEXT_CHARS = 12000
 RETRIEVAL_MODES = {"off", "auto", "tools"}
+THINKING_MODES = {"auto", "on", "off"}
 MAX_TOOL_ROUNDS = 2
 MAX_RETRIEVAL_SOURCES = 6
 MAX_TOOL_RESULT_CHARS = 8000
@@ -35,6 +36,16 @@ _AUTO_RETRIEVAL_RE = re.compile(
     r"习题|例题|题库|这道题|该题|此题|解题",
     re.IGNORECASE,
 )
+# 自动思考只用于明确需要多步推理的问题；概念介绍、学习安排、常规问答应快速直答。
+# 注意不要加入“解释/分析/说明”这类几乎所有问题都会出现的泛词。
+_AUTO_THINKING_RE = re.compile(
+    r"推导|证明|验算|"
+    r"代码|编程|程序(?:输出|运行|执行)|伪代码|写.{0,6}(?:函数|程序|算法)|调试|"
+    r"时间复杂度|空间复杂度|主定理|递推式|动态规划|贪心|分治|回溯|"
+    r"最短路|最小生成树|拓扑排序|"
+    r"下面.{0,12}(?:输出|结果|执行)|试问.{0,8}(?:结果|值)",
+    re.IGNORECASE,
+)
 TOOL_USE_GUIDE = (
     "你可以调用只读工具按需检索本地学习数据库，包括知识点、题库、错题本和学习资料。"
     "不必每次检索；但当问题涉及具体知识点、题目、错题、个人答题记录或学习资料时，请先检索再回答。"
@@ -42,10 +53,11 @@ TOOL_USE_GUIDE = (
     "引用检索结果时请写明来源标题；检索不到时请说明，并基于通用知识回答，不要编造来源。"
 )
 SYSTEM_PROMPT = (
-    "你是一位耐心、严谨的软考「软件设计师（中级）」备考答疑老师。"
-    "请用简体中文回答，结合用户提供的知识点、题目或错题上下文。"
-    "回答风格因题型而异：概念辨析题给出清晰结论并从原理展开说明，可适度补充直观例子；"
-    "计算题写出关键步骤、公式与中间结果，必要时给出验算；总结/复习类问题条理清楚、控制篇幅，不重复啰嗦。"
+    "请作为软考「软件设计师（中级）」答疑助手，用简体中文直接回答用户的问题；"
+    "不要用“你好”“作为……老师/助手”等问候或身份介绍开场，直接进入答案。"
+    "回答紧扣用户问题，按题型调整风格：概念题讲清原理和关键点，可举直观例子但不过度展开；"
+    "计算题突出关键步骤、公式、中间结果与最终答案，必要时验算；"
+    "总结/复习类问题条理清楚、重点明确、不重复啰嗦；避免无关内容和重复铺陈。"
     "涉及概念辨析时说明易错点；涉及考试范围时以软件设计师考试大纲和教程为准，不确定时明确说明，不要编造。"
     "若上下文提供了参考答案或解析，请先核对，再指出它为什么正确或用户可能错在哪里。"
 )
@@ -62,6 +74,28 @@ def _auto_retrieval_needed(conv: dict[str, Any], content: str) -> bool:
     if _string(conv.get("context_snapshot")):
         return True
     return bool(_AUTO_RETRIEVAL_RE.search(content or ""))
+
+
+def _auto_thinking_needed(conv: dict[str, Any], content: str) -> bool:
+    """auto 思考模式：仅对多步推理、计算、代码与算法题开启思考。"""
+    text = content or ""
+    if _AUTO_THINKING_RE.search(text):
+        return True
+    if _string(conv.get("context_type")) in {"question", "wrong"} and re.search(
+        r"解析|解答|求解|步骤|过程|推导|计算|详细|为什么|怎么|错因|选什么|选哪", text
+    ):
+        return True
+    return False
+
+
+def _should_disable_thinking(config: dict[str, Any], conv: dict[str, Any], content: str) -> bool:
+    """返回上游请求是否应显式关闭思考。auto 对简单问题关闭，on 始终开启，off 始终关闭。"""
+    mode = _string(config.get("thinking_mode")) or "auto"
+    if mode == "on":
+        return False
+    if mode == "off":
+        return True
+    return not _auto_thinking_needed(conv, content)
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -269,6 +303,7 @@ def _effective_config(conn: sqlite3.Connection, overrides: dict[str, Any] | None
     env_model = "" if explicit_route else _string(os.environ.get("STUDY_AI_MODEL"))
     env_key = "" if explicit_route else _string(os.environ.get("STUDY_AI_API_KEY") or os.environ.get("DEEPSEEK_API_KEY"))
     env_retrieval = "" if explicit_route else _string(os.environ.get("STUDY_AI_RETRIEVAL_MODE"))
+    env_thinking = "" if explicit_route else _string(os.environ.get("STUDY_AI_THINKING_MODE"))
     base = _string(overrides.get("ai_base_url")) or env_base or _string(route.get("base_url")) or AI_DEFAULT_BASE_URL
     model = _string(overrides.get("ai_model")) or env_model or _string(route.get("model")) or AI_DEFAULT_MODEL
     key = _string(overrides.get("ai_api_key")) or env_key or _string(route.get("api_key"))
@@ -280,6 +315,14 @@ def _effective_config(conn: sqlite3.Connection, overrides: dict[str, Any] | None
     )
     if retrieval_mode not in RETRIEVAL_MODES:
         raise svc.ApiError("知识库检索模式不支持")
+    thinking_mode = (
+        _string(overrides.get("ai_thinking_mode"))
+        or env_thinking
+        or _string(route.get("thinking_mode"))
+        or "auto"
+    )
+    if thinking_mode not in THINKING_MODES:
+        raise svc.ApiError("深度思考模式不支持")
     try:
         temperature = float(overrides.get("ai_temperature", route.get("temperature", AI_DEFAULT_TEMPERATURE)))
     except (TypeError, ValueError) as exc:
@@ -299,6 +342,7 @@ def _effective_config(conn: sqlite3.Connection, overrides: dict[str, Any] | None
     return {
         "base_url": base.rstrip("/"), "model": model, "api_key": key,
         "temperature": temperature, "max_tokens": max_tokens, "retrieval_mode": retrieval_mode,
+        "thinking_mode": thinking_mode,
         "route_id": route.get("id"), "route_name": route.get("name") or "",
     }
 
@@ -430,6 +474,9 @@ _THINKING_OFF_PAYLOAD = {"chat_template_kwargs": {"enable_thinking": False}}
 
 def _thinking_param_rejected(exc: Exception) -> bool:
     text = str(exc).lower()
+    # 工具不受支持与服务端 400 都可能出现，不能误判成思考参数被拒而多打一轮请求。
+    if "tool" in text or "function" in text:
+        return False
     return (
         "http 400" in text
         or "http 422" in text
@@ -516,6 +563,7 @@ def _auto_reply(
     history: list[dict[str, Any]],
     query: str,
     needed: bool = True,
+    disable_thinking: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     results: list[dict[str, Any]] = []
     if needed:
@@ -536,7 +584,7 @@ def _auto_reply(
                            "请基于通用知识作答，并明确说明这部分内容不是来自本地资料库，不要编造来源。",
             })
     messages.extend(history)
-    reply, _ = _chat_completion(config, messages)
+    reply, _ = _chat_completion(config, messages, disable_thinking=disable_thinking)
     return reply, retrieval.public_sources(results, limit=AUTO_RETRIEVAL_LIMIT) if needed else []
 
 
@@ -544,11 +592,19 @@ def _tool_chat(
     conn: sqlite3.Connection,
     config: dict[str, Any],
     messages: list[dict[str, Any]],
+    disable_thinking: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     tools = retrieval.tool_definitions()
     collected: list[dict[str, Any]] = []
     for _ in range(MAX_TOOL_ROUNDS):
-        message, _ = _chat_completion_message(config, messages, tools=tools)
+        payload_extra = _THINKING_OFF_PAYLOAD if disable_thinking else None
+        try:
+            message, _ = _chat_completion_message(config, messages, tools=tools, payload_extra=payload_extra)
+        except svc.ApiError as exc:
+            if not (disable_thinking and _thinking_param_rejected(exc)):
+                raise
+            # 部分 OpenAI 兼容服务不认识 chat_template_kwargs，自动回退普通请求。
+            message, _ = _chat_completion_message(config, messages, tools=tools)
         tool_calls = message.get("tool_calls") or []
         if not tool_calls:
             content = _string(message.get("content"))
@@ -588,7 +644,7 @@ def _tool_chat(
                 "tool_call_id": _string(call.get("id")),
                 "content": encoded,
             })
-    reply, _ = _chat_completion(config, messages)
+    reply, _ = _chat_completion(config, messages, disable_thinking=disable_thinking)
     merged = retrieval.merge_sources([], collected, MAX_RETRIEVAL_SOURCES)
     return reply, retrieval.public_sources(merged, limit=MAX_RETRIEVAL_SOURCES)
 
@@ -832,11 +888,33 @@ def _chat_completion_stream_iter(
     return message, latency_ms
 
 
+def _stream_chat_with_fallback(
+    config: dict[str, Any],
+    messages: list[dict[str, Any]],
+    *,
+    max_tokens: int | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    disable_thinking: bool = False,
+):
+    """流式调用；关闭思考时带上模板参数，服务不识别则去掉参数重试一次。"""
+    if not disable_thinking:
+        return (yield from _chat_completion_stream_iter(config, messages, max_tokens=max_tokens, tools=tools))
+    try:
+        return (yield from _chat_completion_stream_iter(
+            config, messages, max_tokens=max_tokens, tools=tools, payload_extra=_THINKING_OFF_PAYLOAD
+        ))
+    except svc.ApiError as exc:
+        if not _thinking_param_rejected(exc):
+            raise
+        return (yield from _chat_completion_stream_iter(config, messages, max_tokens=max_tokens, tools=tools))
+
+
 def _plain_reply_stream(
     config: dict[str, Any],
     messages: list[dict[str, Any]],
+    disable_thinking: bool = False,
 ):
-    message, _ = yield from _chat_completion_stream_iter(config, messages)
+    message, _ = yield from _stream_chat_with_fallback(config, messages, disable_thinking=disable_thinking)
     return _string(message.get("content")), [], _string(message.get("reasoning_content"))
 
 
@@ -847,6 +925,7 @@ def _auto_reply_stream(
     history: list[dict[str, Any]],
     query: str,
     needed: bool = True,
+    disable_thinking: bool = False,
 ):
     results: list[dict[str, Any]] = []
     messages = list(base_messages)
@@ -866,13 +945,16 @@ def _auto_reply_stream(
                 "content": "本次未在本地学习数据库中检索到直接相关条目。"
                            "请基于通用知识作答，并明确说明这部分内容不是来自本地资料库，不要编造来源。",
             })
-        yield ("stage", {"stage": "thinking", "text": "检索完成，AI 正在思考…"})
+        yield ("stage", {
+            "stage": "thinking",
+            "text": "检索完成，AI 正在生成回答…" if disable_thinking else "检索完成，AI 正在思考…",
+        })
     messages.extend(history)
     try:
-        message, _ = yield from _chat_completion_stream_iter(config, messages)
+        message, _ = yield from _stream_chat_with_fallback(config, messages, disable_thinking=disable_thinking)
     except svc.ApiError as exc:
         if "思考过程" in str(exc):
-            reply, _ = _chat_completion(config, messages)
+            reply, _ = _chat_completion(config, messages, disable_thinking=disable_thinking)
             yield ("delta", {"content": reply})
             return reply, retrieval.public_sources(results, limit=AUTO_RETRIEVAL_LIMIT) if needed else [], ""
         raise
@@ -887,12 +969,15 @@ def _tool_chat_stream(
     conn: sqlite3.Connection,
     config: dict[str, Any],
     messages: list[dict[str, Any]],
+    disable_thinking: bool = False,
 ):
     tools = retrieval.tool_definitions()
     collected: list[dict[str, Any]] = []
     reasoning = ""
     for _ in range(MAX_TOOL_ROUNDS):
-        message, _ = yield from _chat_completion_stream_iter(config, messages, tools=tools)
+        message, _ = yield from _stream_chat_with_fallback(
+            config, messages, tools=tools, disable_thinking=disable_thinking
+        )
         tool_calls = message.get("tool_calls") or []
         content = _string(message.get("content"))
         reasoning = _string(message.get("reasoning_content"))
@@ -930,7 +1015,7 @@ def _tool_chat_stream(
                 "content": encoded,
             })
     yield ("stage", {"stage": "thinking", "text": "正在整理回答…"})
-    message, _ = yield from _chat_completion_stream_iter(config, messages)
+    message, _ = yield from _stream_chat_with_fallback(config, messages, disable_thinking=disable_thinking)
     reasoning = _string(message.get("reasoning_content"))
     merged = retrieval.merge_sources([], collected, MAX_RETRIEVAL_SOURCES)
     return _string(message.get("content")), retrieval.public_sources(merged, limit=MAX_RETRIEVAL_SOURCES), reasoning
@@ -999,6 +1084,7 @@ def prepare_message(conn: sqlite3.Connection, conv_id: int, data: dict[str, Any]
         "history": history,
         "retrieval_query": retrieval_query,
         "retrieval_needed": retrieval_needed,
+        "thinking_mode": config.get("thinking_mode", "auto"),
         "mode": mode,
     }
 
@@ -1010,20 +1096,27 @@ def _generate_reply(prepared: dict[str, Any], conn: sqlite3.Connection) -> tuple
     retrieval_query = prepared["retrieval_query"]
     mode = prepared["mode"]
     retrieval_needed = prepared.get("retrieval_needed", True)
+    disable_thinking = _should_disable_thinking(config, prepared["conv"], prepared["content"])
     sources: list[dict[str, Any]] = []
     if mode == "auto":
         conn_local = conn
-        reply, sources = _auto_reply(conn_local, config, base_messages, history, retrieval_query, needed=retrieval_needed)
+        reply, sources = _auto_reply(
+            conn_local, config, base_messages, history, retrieval_query,
+            needed=retrieval_needed, disable_thinking=disable_thinking,
+        )
     elif mode == "tools":
         tool_messages = list(base_messages) + [{"role": "system", "content": TOOL_USE_GUIDE}] + history
         try:
-            reply, sources = _tool_chat(conn, config, tool_messages)
+            reply, sources = _tool_chat(conn, config, tool_messages, disable_thinking=disable_thinking)
         except svc.ApiError as exc:
             if not _tools_unsupported(exc):
                 raise
-            reply, sources = _auto_reply(conn, config, base_messages, history, retrieval_query, needed=retrieval_needed)
+            reply, sources = _auto_reply(
+                conn, config, base_messages, history, retrieval_query,
+                needed=retrieval_needed, disable_thinking=disable_thinking,
+            )
     else:
-        reply, _ = _chat_completion(config, base_messages + history)
+        reply, _ = _chat_completion(config, base_messages + history, disable_thinking=disable_thinking)
         sources = []
     return reply, sources
 
@@ -1036,25 +1129,34 @@ def stream_prepared(conn: sqlite3.Connection, prepared: dict[str, Any]):
     history = prepared["history"]
     retrieval_query = prepared["retrieval_query"]
     retrieval_needed = prepared.get("retrieval_needed", True)
+    disable_thinking = _should_disable_thinking(config, prepared["conv"], prepared["content"])
     reasoning = ""
     try:
+        if disable_thinking and not (mode == "auto" and retrieval_needed):
+            yield ("stage", {"stage": "generating", "text": "正在生成回答…"})
         if mode == "auto":
             reply, sources, reasoning = yield from _auto_reply_stream(
-                conn, config, base_messages, history, retrieval_query, needed=retrieval_needed
+                conn, config, base_messages, history, retrieval_query,
+                needed=retrieval_needed, disable_thinking=disable_thinking,
             )
         elif mode == "tools":
             tool_messages = list(base_messages) + [{"role": "system", "content": TOOL_USE_GUIDE}] + history
             try:
-                reply, sources, reasoning = yield from _tool_chat_stream(conn, config, tool_messages)
+                reply, sources, reasoning = yield from _tool_chat_stream(
+                    conn, config, tool_messages, disable_thinking=disable_thinking
+                )
             except svc.ApiError as exc:
                 if not _tools_unsupported(exc):
                     raise
                 yield ("reset", {"reason": "fallback"})
                 reply, sources, reasoning = yield from _auto_reply_stream(
-                    conn, config, base_messages, history, retrieval_query, needed=retrieval_needed
+                    conn, config, base_messages, history, retrieval_query,
+                    needed=retrieval_needed, disable_thinking=disable_thinking,
                 )
         else:
-            reply, sources, reasoning = yield from _plain_reply_stream(config, base_messages + history)
+            reply, sources, reasoning = yield from _plain_reply_stream(
+                config, base_messages + history, disable_thinking=disable_thinking
+            )
     except svc.ApiError as exc:
         yield ("error", {"message": exc.message, "status": exc.status})
         return

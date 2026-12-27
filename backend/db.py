@@ -263,6 +263,7 @@ CREATE TABLE IF NOT EXISTS ai_routes (
     temperature REAL NOT NULL DEFAULT 0.3,
     max_tokens INTEGER NOT NULL DEFAULT 2000,
     retrieval_mode TEXT NOT NULL DEFAULT 'auto',
+    thinking_mode TEXT NOT NULL DEFAULT 'auto',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -334,6 +335,9 @@ def init_db(db_path: Path | str | None = None) -> None:
             conn.execute("ALTER TABLE ai_messages ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'")
         if ai_cols and "reasoning" not in ai_cols:
             conn.execute("ALTER TABLE ai_messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''")
+        route_cols = {row["name"] for row in conn.execute("PRAGMA table_info(ai_routes)")}
+        if route_cols and "thinking_mode" not in route_cols:
+            conn.execute("ALTER TABLE ai_routes ADD COLUMN thinking_mode TEXT NOT NULL DEFAULT 'auto'")
         # 计划自动化：阶段完成条件、阶段状态、任务自动判定规则。
         phase_cols = {row["name"] for row in conn.execute("PRAGMA table_info(study_phases)")}
         for col, ddl in (

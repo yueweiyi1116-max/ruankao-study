@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -7,9 +7,9 @@ const BASE = 'http://127.0.0.1:8765';
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const ROOT = path.resolve('E:\\deepseek-workspace\\searcher\\软考学习系统');
 const E2E = path.join(ROOT, '.e2e');
-const PROFILE = path.join(E2E, 'edge-profile-routes');
+const PROFILE = path.join(E2E, 'edge-profile-routes-v2');
 const DOCS = path.join(ROOT, 'docs');
-const CDP_PORT = 9337;
+const CDP_PORT = 9367;
 const KEY_A = 'e2e-route-key-a';
 const KEY_B = 'e2e-route-key-b';
 
@@ -66,7 +66,7 @@ async function closeBrowser() {
   if (browserClosed) return;
   browserClosed = true;
   try { if (ws && ws.readyState === 1) ws.close(); } catch {}
-  try { edgeProc?.kill(); } catch {}
+  try { if (edgeProc?.pid) spawnSync('taskkill', ['/PID', String(edgeProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch {}
   await sleep(700);
   try { await fs.rm(PROFILE, { recursive: true, force: true }); } catch {}
 }
@@ -96,7 +96,7 @@ try {
     try {
       const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(1200) });
       const list = await res.json();
-      target = list.find((t) => t.type === 'page' && t.url.startsWith(BASE));
+      target = list.find((t) => t.type === 'page' && t.url.startsWith(BASE)) || list.find((t) => t.type === 'page');
       if (target?.webSocketDebuggerUrl) break;
     } catch {}
     await sleep(200);
@@ -157,7 +157,7 @@ try {
   await send('Log.enable');
   await send('Page.enable');
   await send('Network.enable');
-  await send('Page.reload', { ignoreCache: true });
+  await send('Page.navigate', { url: BASE });
   await sleep(1400);
 
   async function ev(expression) {
@@ -216,7 +216,7 @@ try {
   async function openSettingsReady() {
     await go('#/settings', `document.querySelector('#ai-settings-card') && document.querySelector('.ai-route-manager') && document.querySelector('.ai-route-item')`, '设置页与路由列表');
   }
-  async function createRoute(name, model, key, activate) {
+  async function createRoute(name, model, key, activate, thinking = 'auto') {
     await click('#ai-settings-card [data-action="ai-route-new"]');
     await waitFor(`document.querySelector('#ai-route-form')`, '新建路由弹窗');
     await setVal('#route-name', name);
@@ -226,6 +226,7 @@ try {
     await setVal('#route-temp', '0.2');
     await setVal('#route-tokens', '768');
     await setVal('#route-retrieval', 'auto');
+    await setVal('#route-thinking', thinking);
     if (!activate) await ev(`document.querySelector('#route-activate').checked = false`);
     await ev(`document.querySelector('#ai-route-form').requestSubmit()`);
     await toastContains('AI 路由已创建');
@@ -237,11 +238,12 @@ try {
 
   /* 1. 新建并立即激活路由 A（保存密钥） */
   await openSettingsReady();
-  await createRoute('E2E 路由 A', 'mock-route-a', KEY_A, true);
+  await createRoute('E2E 路由 A', 'mock-route-a', KEY_A, true, 'on');
   await waitFor(`document.querySelector('#ai-settings-card .ai-route-item.active .ai-route-name')?.innerText.includes('E2E 路由 A')`, '路由 A 已激活');
   const routesA = await api('/api/ai/routes');
   const routeA = (routesA.items || []).find((r) => r.name === 'E2E 路由 A');
   assert(routeA && routeA.is_active && routeA.model === 'mock-route-a' && routeA.api_key_set && routeA.api_key_source === 'db', '路由 A 未正确创建或激活');
+  assert(routeA.thinking_mode === 'on', '路由 A 的思考模式未保存为 on');
   createdRouteIds.add(Number(routeA.id));
   log(`路由 A #${routeA.id} 创建并激活通过`);
 
@@ -260,15 +262,17 @@ try {
   assert(req && req.payload.model === 'mock-route-a', '小窗对话未走路由 A');
   assert(req.auth === `Bearer ${KEY_A}`, '路由 A 对话未携带自身密钥');
   assert(req.payload.messages.some((m) => m.role === 'system' && String(m.content || '').includes('本地学习数据库按当前问题检索到的参考条目')), '路由 A 对话缺少自动检索证据');
+  assert(req.payload.chat_template_kwargs?.enable_thinking !== false, '路由 A 思考模式为 on 时不应关闭思考');
   await waitFor(`document.querySelectorAll('#aiDockMessages .ai-source').length > 0`, '路由 A 对话来源卡片');
   log('小窗对话走路由 A 与检索来源通过');
 
   /* 4. 新建路由 B 但不激活 */
   await openSettingsReady();
-  await createRoute('E2E 路由 B', 'mock-route-b', KEY_B, false);
+  await createRoute('E2E 路由 B', 'mock-route-b', KEY_B, false, 'auto');
   const routesB = await api('/api/ai/routes');
   const routeB = (routesB.items || []).find((r) => r.name === 'E2E 路由 B');
   assert(routeB && !routeB.is_active && routeB.api_key_set && routeB.model === 'mock-route-b', '路由 B 未正确创建或不应激活');
+  assert(routeB.thinking_mode === 'auto', '路由 B 的思考模式应为 auto');
   createdRouteIds.add(Number(routeB.id));
   const activeAfterB = await api('/api/settings');
   assert(Number(activeAfterB.ai_active_route_id) === Number(routeA.id), '新建未激活路由不应改变当前生效路由');
@@ -301,14 +305,26 @@ try {
   await setVal('#route-name', 'E2E 路由 B2');
   await setVal('#route-model', 'mock-route-b2');
   await setVal('#route-tokens', '1024');
+  await setVal('#route-thinking', 'off');
   await ev(`document.querySelector('#ai-route-form').requestSubmit()`);
   await toastContains('AI 路由已更新');
   await waitFor(`document.querySelector('#ai-settings-card .ai-route-item.active .ai-route-name')?.innerText.includes('E2E 路由 B2')`, '路由 B 更新后回显');
   const updated = await api('/api/ai/routes');
   const routeB2 = (updated.items || []).find((r) => Number(r.id) === Number(routeB.id));
   assert(routeB2 && routeB2.name === 'E2E 路由 B2' && routeB2.model === 'mock-route-b2' && Number(routeB2.max_tokens) === 1024 && routeB2.is_active, '路由 B 编辑未保存');
+  assert(routeB2.thinking_mode === 'off', '路由 B 编辑思考模式未保存');
   assert(routeB2.api_key_set && routeB2.api_key_source === 'db', '编辑留空密钥时应保留原密钥');
   log('路由编辑与密钥保留通过');
+
+  /* 8. 设置页思考模式下拉切换并保存 */
+  await waitFor(`document.querySelector('#set-ai-thinking')`, '设置页思考模式下拉');
+  await setVal('#set-ai-thinking', 'on');
+  await ev(`document.querySelector('#ai-settings-form').requestSubmit()`);
+  await toastContains('已保存');
+  await waitFor(`document.querySelector('#set-ai-thinking')?.value === 'on'`, '设置页思考模式回显 on');
+  const settingsOn = await api('/api/settings');
+  assert(settingsOn.ai_thinking_mode === 'on', '设置页思考模式未保存到当前路由');
+  log('设置页思考模式切换通过');
 
   await waitFor(`!document.querySelector('#toastRoot')?.children.length`, 'toast 消失', 8000);
   await click('#aiDock [data-ai-dock-action="close"]');
@@ -375,6 +391,7 @@ try {
         ai_temperature: Number(originalSettings.ai_temperature ?? 0.3),
         ai_max_tokens: Number(originalSettings.ai_max_tokens ?? 2048),
         ai_retrieval_mode: originalSettings.ai_retrieval_mode || 'auto',
+        ai_thinking_mode: originalSettings.ai_thinking_mode || 'auto',
       });
     }
   } catch (e) { console.error('恢复设置失败：' + e.message); }

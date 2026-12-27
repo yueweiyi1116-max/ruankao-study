@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -61,7 +61,7 @@ async function closeBrowser() {
   if (browserClosed) return;
   browserClosed = true;
   try { if (ws && ws.readyState === 1) ws.close(); } catch {}
-  try { edgeProc?.kill(); } catch {}
+  try { if (edgeProc?.pid) spawnSync('taskkill', ['/PID', String(edgeProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch {}
   await sleep(700);
   try { await fs.rm(PROFILE, { recursive: true, force: true }); } catch {}
 }
@@ -87,7 +87,7 @@ try {
     try {
       const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(1200) });
       const list = await res.json();
-      target = list.find((t) => t.type === 'page' && t.url.startsWith(BASE));
+      target = list.find((t) => t.type === 'page' && t.url.startsWith(BASE)) || list.find((t) => t.type === 'page');
       if (target?.webSocketDebuggerUrl) break;
     } catch {}
     await sleep(200);
@@ -151,7 +151,7 @@ try {
   await send('Page.enable');
   await send('Network.enable');
   log('CDP 域已启用，准备刷新');
-  await send('Page.reload', { ignoreCache: true });
+  await send('Page.navigate', { url: BASE });
   await sleep(1400);
   log('页面刷新完成');
 

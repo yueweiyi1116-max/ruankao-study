@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -78,7 +78,7 @@ async function closeBrowser() {
   if (browserClosed) return;
   browserClosed = true;
   try { if (ws && ws.readyState === 1) ws.close(); } catch {}
-  try { edgeProc?.kill(); } catch {}
+  try { if (edgeProc?.pid) spawnSync('taskkill', ['/PID', String(edgeProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch {}
   await sleep(700);
   try { await fs.rm(PROFILE, { recursive: true, force: true }); } catch {}
 }
@@ -159,7 +159,7 @@ try {
   await send('Runtime.enable');
   await send('Page.enable');
   await send('Network.enable');
-  await send('Page.reload', { ignoreCache: true });
+  await send('Page.navigate', { url: BASE });
   await sleep(1400);
 
   async function ev(expression) {
