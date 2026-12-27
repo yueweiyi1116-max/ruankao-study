@@ -1789,8 +1789,8 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
             )
             args: list[Any] = [pid]
             if min_date:
-                sql += " AND date(COALESCE(s.completed_at,s.started_at)) >= date(?)"
-                args.append(min_date)
+                sql += " AND substr(COALESCE(s.completed_at,s.started_at),1,10) >= ?"
+                args.append(min_date[:10])
             rows = conn.execute(sql, args).fetchall()
             candidates = []
             for s in rows:
@@ -1819,8 +1819,8 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
         )
         args = []
         if min_date:
-            sql += " AND date(COALESCE(s.completed_at,s.started_at)) >= date(?)"
-            args.append(min_date)
+            sql += " AND substr(COALESCE(s.completed_at,s.started_at),1,10) >= ?"
+            args.append(min_date[:10])
         rows = conn.execute(sql, args).fetchall()
         candidates = []
         for s in rows:
@@ -1850,7 +1850,7 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
             else:
                 if minq > available:
                     minq, adjusted = available, True
-                date_sql = " AND date(COALESCE(s.completed_at,s.started_at)) >= date(?) " if min_date else " "
+                date_sql = " AND substr(COALESCE(s.completed_at,s.started_at),1,10) >= ? " if min_date else " "
                 sql = (
                     "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,"
                     "COUNT(DISTINCT sq.question_id) matched_count, COALESCE(SUM(a.score),0) earned, "
@@ -1861,7 +1861,7 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
                     "WHERE s.status='completed' AND q.chapter_id IN (" + marks + ") " + _mode_filter(mode) + date_sql +
                     "GROUP BY s.id HAVING matched_count >= ?"
                 )
-                args = list(cids) + ([min_date] if min_date else []) + [minq]
+                args = list(cids) + ([min_date[:10]] if min_date else []) + [minq]
                 rows = conn.execute(sql, tuple(args)).fetchall()
             candidates = []
             for s in rows:
