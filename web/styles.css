@@ -681,10 +681,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--teal); }
 .ai-dock-resize:focus-visible { opacity: 1; color: var(--teal); outline: 2px solid var(--teal); outline-offset: -2px; }
 .ai-dock-resize svg { pointer-events: none; display: block; }
 body.ai-dock-resizing { user-select: none; cursor: nwse-resize; }
-body.ai-dock-resizing .ai-dock { animation: none; }
 body.ai-dock-resizing .ai-dock-messages { pointer-events: none; }
 body.ai-dock-resizing .ai-dock-resize { opacity: 1; color: var(--teal); background: var(--teal-soft); }
-.ai-dock-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 12px 12px 10px 32px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #fffdf8, #fbf7ee); flex: 0 0 auto; }
+body.ai-dock-dragging { user-select: none; cursor: grabbing; }
+body.ai-dock-dragging .ai-dock-messages { pointer-events: none; }
+body.ai-dock-dragging .ai-dock-head { cursor: grabbing; }
+.ai-dock-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 12px 12px 10px 32px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #fffdf8, #fbf7ee); flex: 0 0 auto; cursor: grab; user-select: none; touch-action: none; }
+.ai-dock-head button { cursor: pointer; }
 .ai-dock-heading { min-width: 0; flex: 1; }
 .ai-dock-title { display: flex; align-items: center; gap: 7px; font-family: var(--font-serif); font-weight: 700; font-size: 15px; color: var(--ink); }
 .ai-dock-title > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -740,7 +743,7 @@ body.ai-dock-resizing .ai-dock-resize { opacity: 1; color: var(--teal); backgrou
   .ai-fab-mark { width: 32px; height: 32px; flex-basis: 32px; }
   .ai-dock { left: 12px; right: 12px; bottom: 74px; width: auto; height: min(70vh, calc(100vh - 100px)); max-height: calc(100vh - 100px); }
   .ai-dock-resize { display: none; }
-  .ai-dock-head { padding-left: 14px; }
+  .ai-dock-head { padding-left: 14px; cursor: default; touch-action: auto; }
   .ai-dock-foot { display: none; }
 }
 body.ai-dock-open .toast-root { right: calc(var(--ai-dock-width, 410px) + 42px); }

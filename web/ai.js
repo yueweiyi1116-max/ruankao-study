@@ -10,8 +10,10 @@ let aiSelText = '';
 let aiDockBound = false;
 const AI_DOCK_STORAGE_KEY = 'study.ai.dockConv';
 const AI_DOCK_SIZE_KEY = 'study.ai.dockSize';
+const AI_DOCK_POS_KEY = 'study.ai.dockPos';
 const AI_DOCK_DEFAULT_SIZE = { width: 410, height: 620 };
 let aiDockResize = null;
+let aiDockMove = null;
 
 function aiContextTypeLabel(type) {
   return { knowledge: '知识点', question: '题目', wrong: '错题', document: '学习资料', none: '通用' }[type] || '通用';
@@ -776,12 +778,66 @@ function aiDockSaveSize(size) {
   } catch (e) { /* 忽略本地存储不可用的情况 */ }
 }
 
+function aiDockSavedPos() {
+  try {
+    const raw = localStorage.getItem(AI_DOCK_POS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const right = Number(parsed && parsed.right);
+    const bottom = Number(parsed && parsed.bottom);
+    if (!Number.isFinite(right) || !Number.isFinite(bottom)) return null;
+    return { right, bottom };
+  } catch (e) {
+    return null;
+  }
+}
+
+function aiDockSavePos(pos) {
+  try {
+    if (!pos) localStorage.removeItem(AI_DOCK_POS_KEY);
+    else localStorage.setItem(AI_DOCK_POS_KEY, JSON.stringify({
+      right: Math.round(pos.right), bottom: Math.round(pos.bottom),
+    }));
+  } catch (e) { /* 忽略本地存储不可用的情况 */ }
+}
+
+function aiDockLayoutBox(dock) {
+  const style = window.getComputedStyle(dock);
+  const rect = dock.getBoundingClientRect();
+  const right = Number.parseFloat(style.right);
+  const bottom = Number.parseFloat(style.bottom);
+  return {
+    width: dock.offsetWidth || rect.width,
+    height: dock.offsetHeight || rect.height,
+    right: Number.isFinite(right) ? right : window.innerWidth - rect.right,
+    bottom: Number.isFinite(bottom) ? bottom : window.innerHeight - rect.bottom,
+  };
+}
+
+function aiDockClampPos(right, bottom, width, height) {
+  const vw = Math.max(320, window.innerWidth || 1280);
+  const vh = Math.max(320, window.innerHeight || 800);
+  const margin = 8;
+  const dockW = width || AI_DOCK_DEFAULT_SIZE.width;
+  const dockH = height || AI_DOCK_DEFAULT_SIZE.height;
+  const maxLeft = Math.max(margin, vw - dockW - margin);
+  const maxTop = Math.max(margin, vh - dockH - margin);
+  const left = Math.min(maxLeft, Math.max(margin, vw - right - dockW));
+  const top = Math.min(maxTop, Math.max(margin, vh - bottom - dockH));
+  return {
+    right: Math.max(margin, vw - left - dockW),
+    bottom: Math.max(margin, vh - top - dockH),
+  };
+}
+
 function aiDockSetDisplaySize(size) {
   const dock = $('#aiDock');
   if (!dock) return;
   if (window.innerWidth <= 720) {
     dock.style.width = '';
     dock.style.height = '';
+    dock.style.right = '';
+    dock.style.bottom = '';
     document.documentElement.style.setProperty('--ai-dock-width', '');
     return;
   }
@@ -792,12 +848,39 @@ function aiDockSetDisplaySize(size) {
 }
 
 function aiDockApplySavedSize() {
-  aiDockSetDisplaySize(aiDockSavedSize());
+  const size = aiDockSavedSize();
+  const fitted = aiDockSizeBounds(size.width, size.height);
+  aiDockSetDisplaySize(fitted);
+  const dock = $('#aiDock');
+  if (!dock || window.innerWidth <= 720) return;
+  const savedPos = aiDockSavedPos();
+  if (!savedPos) {
+    dock.style.right = '';
+    dock.style.bottom = '';
+    return;
+  }
+  const clamped = aiDockClampPos(savedPos.right, savedPos.bottom, fitted.width, fitted.height);
+  dock.style.right = `${clamped.right}px`;
+  dock.style.bottom = `${clamped.bottom}px`;
+  if (Math.abs(clamped.right - savedPos.right) > 0.5 || Math.abs(clamped.bottom - savedPos.bottom) > 0.5) {
+    aiDockSavePos(clamped);
+  }
+}
+
+function aiDockKeepInView(persist) {
+  const dock = $('#aiDock');
+  if (!dock || dock.hidden || window.innerWidth <= 720) return;
+  if (dock.style.right === '' && dock.style.bottom === '') return;
+  const box = aiDockLayoutBox(dock);
+  const clamped = aiDockClampPos(box.right, box.bottom, box.width, box.height);
+  if (Math.abs(clamped.right - box.right) > 0.5) dock.style.right = `${clamped.right}px`;
+  if (Math.abs(clamped.bottom - box.bottom) > 0.5) dock.style.bottom = `${clamped.bottom}px`;
+  if (persist) aiDockSavePos(clamped);
 }
 
 function aiDockResetSize() {
   aiDockSaveSize(null);
-  aiDockSetDisplaySize(AI_DOCK_DEFAULT_SIZE);
+  aiDockApplySavedSize();
   const handle = $('[data-ai-dock-resize]');
   if (handle) handle.focus();
 }
@@ -808,11 +891,11 @@ function aiDockStartResize(e) {
   if (!handle || e.button !== 0 || window.innerWidth <= 720) return;
   const dock = $('#aiDock');
   if (!dock || dock.hidden) return;
-  const rect = dock.getBoundingClientRect();
+  const box = aiDockLayoutBox(dock);
   aiDockResize = {
     startX: e.clientX, startY: e.clientY,
-    startWidth: rect.width, startHeight: rect.height,
-    width: rect.width, height: rect.height,
+    startWidth: box.width, startHeight: box.height,
+    width: box.width, height: box.height,
     pointerId: e.pointerId,
   };
   try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 忽略指针捕获失败 */ }
@@ -835,6 +918,7 @@ function aiDockMoveResize(e) {
     dock.style.width = `${fitted.width}px`;
     dock.style.height = `${fitted.height}px`;
     document.documentElement.style.setProperty('--ai-dock-width', `${fitted.width}px`);
+    aiDockKeepInView(false);
   }
   e.preventDefault();
 }
@@ -844,7 +928,10 @@ function aiDockFinishResize(save) {
   const { width, height } = aiDockResize;
   aiDockResize = null;
   if (document.body) document.body.classList.remove('ai-dock-resizing');
-  if (save && Number.isFinite(width) && Number.isFinite(height)) aiDockSaveSize({ width, height });
+  if (save && Number.isFinite(width) && Number.isFinite(height)) {
+    aiDockSaveSize({ width, height });
+    aiDockKeepInView(true);
+  }
 }
 
 function aiDockEndResize(e) {
@@ -873,11 +960,87 @@ function aiDockKeyResize(e) {
   else if (e.key === 'ArrowDown') dy = -step;
   else return false;
   e.preventDefault();
-  const rect = dock.getBoundingClientRect();
-  const fitted = aiDockSizeBounds(rect.width + dx, rect.height + dy);
+  const box = aiDockLayoutBox(dock);
+  const fitted = aiDockSizeBounds(box.width + dx, box.height + dy);
   aiDockSetDisplaySize(fitted);
   aiDockSaveSize(fitted);
+  aiDockKeepInView(true);
   return true;
+}
+
+function aiDockStartDrag(e) {
+  if (e.button !== 0 || window.innerWidth <= 720) return;
+  const target = e.target instanceof Element ? e.target : null;
+  if (!target) return;
+  const head = target.closest('.ai-dock-head');
+  if (!head || target.closest('[data-ai-dock-resize], button, a, input, textarea, select, [role="button"], [data-ai-dock-action]')) return;
+  const dock = $('#aiDock');
+  if (!dock || dock.hidden) return;
+  const box = aiDockLayoutBox(dock);
+  const right = box.right;
+  const bottom = box.bottom;
+  aiDockMove = {
+    startX: e.clientX, startY: e.clientY,
+    startRight: right, startBottom: bottom,
+    right, bottom,
+    pointerId: e.pointerId,
+  };
+  try { head.setPointerCapture(e.pointerId); } catch (err) { /* 忽略指针捕获失败 */ }
+  document.body.classList.add('ai-dock-dragging');
+  hideAiSelectionBubble();
+  e.preventDefault();
+}
+
+function aiDockDragMove(e) {
+  if (!aiDockMove) return;
+  if (aiDockMove.pointerId !== undefined && e.pointerId !== undefined
+    && e.pointerId !== aiDockMove.pointerId) return;
+  const dock = $('#aiDock');
+  if (!dock) return;
+  const dx = e.clientX - aiDockMove.startX;
+  const dy = e.clientY - aiDockMove.startY;
+  const box = aiDockLayoutBox(dock);
+  const clamped = aiDockClampPos(
+    aiDockMove.startRight - dx,
+    aiDockMove.startBottom - dy,
+    box.width, box.height,
+  );
+  aiDockMove.right = clamped.right;
+  aiDockMove.bottom = clamped.bottom;
+  dock.style.right = `${clamped.right}px`;
+  dock.style.bottom = `${clamped.bottom}px`;
+  e.preventDefault();
+}
+
+function aiDockFinishDrag(save) {
+  if (!aiDockMove) return;
+  const pos = {
+    right: Number.isFinite(aiDockMove.right) ? aiDockMove.right : aiDockMove.startRight,
+    bottom: Number.isFinite(aiDockMove.bottom) ? aiDockMove.bottom : aiDockMove.startBottom,
+  };
+  aiDockMove = null;
+  if (document.body) document.body.classList.remove('ai-dock-dragging');
+  const dock = $('#aiDock');
+  if (dock && !dock.hidden && window.innerWidth > 720) {
+    const box = aiDockLayoutBox(dock);
+    const clamped = aiDockClampPos(
+      pos.right,
+      pos.bottom,
+      box.width, box.height,
+    );
+    dock.style.right = `${clamped.right}px`;
+    dock.style.bottom = `${clamped.bottom}px`;
+    if (save) aiDockSavePos(clamped);
+  } else if (save) {
+    aiDockSavePos(pos);
+  }
+}
+
+function aiDockEndDrag(e) {
+  if (!aiDockMove) return;
+  if (e && aiDockMove.pointerId !== undefined && e.pointerId !== undefined
+    && e.pointerId !== aiDockMove.pointerId) return;
+  aiDockFinishDrag(true);
 }
 
 function ensureAiDock() {
@@ -1009,7 +1172,7 @@ function renderAiDock(opts = {}) {
       <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M1 11 11 1M1 6 6 1M6 11 11 6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
     </button>
     <div class="ai-dock-head">
-      <div class="ai-dock-heading">
+      <div class="ai-dock-heading" title="拖动标题栏移动位置">
         <div class="ai-dock-title"><span class="ai-dock-mark">AI</span><span>${esc(active && active.title ? active.title : 'AI 答疑')}</span></div>
         <div class="ai-dock-sub">${esc(sub)}</div>
       </div>
@@ -1251,12 +1414,19 @@ function bindAiDockEvents() {
     hideAiSelectionBubble();
     aiDockApplySavedSize();
   });
-  window.addEventListener('blur', () => aiDockFinishResize(true));
+  window.addEventListener('blur', () => {
+    aiDockFinishResize(true);
+    aiDockFinishDrag(true);
+  });
 
   document.addEventListener('pointerdown', aiDockStartResize);
+  document.addEventListener('pointerdown', aiDockStartDrag);
   document.addEventListener('pointermove', aiDockMoveResize);
+  document.addEventListener('pointermove', aiDockDragMove);
   document.addEventListener('pointerup', aiDockEndResize);
+  document.addEventListener('pointerup', aiDockEndDrag);
   document.addEventListener('pointercancel', aiDockEndResize);
+  document.addEventListener('pointercancel', aiDockEndDrag);
 
   document.addEventListener('dblclick', (e) => {
     const target = e.target instanceof Element ? e.target : null;
