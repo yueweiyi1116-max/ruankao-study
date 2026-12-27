@@ -185,6 +185,8 @@ def route_api(method: str, path: str, query: dict[str, str], body: Any, conn) ->
             return 200, svc.list_plans(conn, query), None
         if method == "POST" and not rest:
             return 201, svc.create_plan(conn, body if isinstance(body, dict) else {}), None
+        if rest and rest[0] == "sync" and method == "POST":
+            return 200, {"ok": True, "updated": svc.sync_plan_progress(conn)}, None
         if rest and rest[0].isdigit():
             pid = _int(rest[0])
             if len(rest) == 1:
@@ -202,10 +204,21 @@ def route_api(method: str, path: str, query: dict[str, str], body: Any, conn) ->
 
     if head == "tasks" and rest and rest[0].isdigit():
         tid = _int(rest[0])
-        if method in {"PUT", "PATCH"}:
-            return 200, svc.update_task(conn, tid, body if isinstance(body, dict) else {}), None
-        if method == "DELETE":
-            return 200, svc.delete_task(conn, tid), None
+        if len(rest) == 1:
+            if method == "GET":
+                return 200, svc.get_task(conn, tid), None
+            if method in {"PUT", "PATCH"}:
+                return 200, svc.update_task(conn, tid, body if isinstance(body, dict) else {}), None
+            if method == "DELETE":
+                return 200, svc.delete_task(conn, tid), None
+        if len(rest) == 2:
+            if rest[1] in ("test", "start-test") and method == "POST":
+                return 201, svc.start_task_test(conn, tid), None
+            if rest[1] in ("deliverable", "deliverables"):
+                if method == "GET":
+                    return 200, svc.get_task(conn, tid), None
+                if method in {"PUT", "POST", "PATCH"}:
+                    return 200, svc.save_task_deliverable(conn, tid, body if isinstance(body, dict) else {}), None
 
     if head == "phases" and rest and rest[0].isdigit():
         phid = _int(rest[0])

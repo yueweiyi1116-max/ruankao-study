@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS questions (
 CREATE TABLE IF NOT EXISTS quiz_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL,
+    task_id INTEGER REFERENCES plan_tasks(id) ON DELETE SET NULL,
     title TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'practice',
     status TEXT NOT NULL DEFAULT 'in_progress',
@@ -183,7 +184,10 @@ CREATE TABLE IF NOT EXISTS study_phases (
     start_date TEXT NOT NULL,
     end_date TEXT NOT NULL,
     goal TEXT NOT NULL DEFAULT '',
-    sort_order INTEGER NOT NULL DEFAULT 0
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    criteria_json TEXT NOT NULL DEFAULT '{}',
+    completed_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS plan_tasks (
@@ -203,6 +207,16 @@ CREATE TABLE IF NOT EXISTS plan_tasks (
     completed_at TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
     source TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    rule_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS task_deliverables (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL UNIQUE REFERENCES plan_tasks(id) ON DELETE CASCADE,
+    content TEXT NOT NULL DEFAULT '',
+    link TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -315,6 +329,22 @@ def init_db(db_path: Path | str | None = None) -> None:
         ai_cols = {row["name"] for row in conn.execute("PRAGMA table_info(ai_messages)")}
         if ai_cols and "sources_json" not in ai_cols:
             conn.execute("ALTER TABLE ai_messages ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'")
+        # 计划自动化：阶段完成条件、阶段状态、任务自动判定规则。
+        phase_cols = {row["name"] for row in conn.execute("PRAGMA table_info(study_phases)")}
+        for col, ddl in (
+            ("status", "TEXT NOT NULL DEFAULT 'pending'"),
+            ("criteria_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("completed_at", "TEXT"),
+        ):
+            if col not in phase_cols:
+                conn.execute(f"ALTER TABLE study_phases ADD COLUMN {col} {ddl}")
+        task_cols = {row["name"] for row in conn.execute("PRAGMA table_info(plan_tasks)")}
+        if "rule_json" not in task_cols:
+            conn.execute("ALTER TABLE plan_tasks ADD COLUMN rule_json TEXT NOT NULL DEFAULT '{}'")
+        session_cols = {row["name"] for row in conn.execute("PRAGMA table_info(quiz_sessions)")}
+        if "task_id" not in session_cols:
+            conn.execute("ALTER TABLE quiz_sessions ADD COLUMN task_id INTEGER REFERENCES plan_tasks(id) ON DELETE SET NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_task ON quiz_sessions(task_id)")
         conn.commit()
     finally:
         conn.close()

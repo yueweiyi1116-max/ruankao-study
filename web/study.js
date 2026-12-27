@@ -18,10 +18,12 @@ function planStatusBadge(status) {
   const cls = status === 'active' ? 'teal' : status === 'completed' ? 'green' : 'gray';
   return `<span class="badge ${cls}">${esc(PLAN_STATUS_LABEL[status] || status)}</span>`;
 }
-const TASK_TYPE_LABEL = { study: '学习', practice: '练习', quiz: '测验', review: '复习', exam: '模拟', summary: '总结' };
+const TASK_TYPE_LABEL = { study: '学习', knowledge: '知识学习', practice: '练习', quiz: '测验', review: '复习', exam: '模拟', summary: '总结', deliverable: '交付物', test: '测试' };
 const TASK_STATUS_LABEL = { pending: '待完成', completed: '已完成', skipped: '已跳过' };
-const TASK_PRIORITY_LABEL = { high: '高优先级', normal: '普通', low: '低优先级' };
-const PRIORITY_ORDER = { high: 0, normal: 1, low: 2 };
+const TASK_PRIORITY_LABEL = { P0: 'P0 · 最高优先', P1: 'P1 · 重要', P2: 'P2 · 一般', high: '高优先级', normal: '普通', low: '低优先级' };
+const PRIORITY_ORDER = { P0: 0, high: 0, P1: 1, normal: 1, P2: 2, low: 2 };
+const PLAN_RULE_KIND_LABEL = { knowledge: '知识学习', test: '测试达标', deliverable: '交付物', manual: '手动确认' };
+const PHASE_STATUS_LABEL = { pending: '未开始', active: '进行中', overdue: '已逾期', completed: '已完成' };
 function historyStatusBadge(status) {
   if (status === 'completed') return '<span class="badge green">已完成</span>';
   if (status === 'in_progress') return '<span class="badge orange">进行中</span>';
@@ -339,7 +341,7 @@ async function renderPlans(seq) {
     }
     state.openPhasesInit = true;
   }
-  setHeader('学习计划', '学习计划与阶段任务', `<button class="btn soft sm" data-action="sync-import">同步资料</button><button class="btn primary sm" data-action="new-plan">新建计划</button>`);
+  setHeader('学习计划', '学习计划与阶段任务', `<button class="btn soft sm" data-action="sync-plans">刷新进度</button><button class="btn primary sm" data-action="new-plan">新建计划</button>`);
   const plans = [...state.plans].sort((a, b) => {
     const order = { active: 0, completed: 1, archived: 2 };
     return (order[a.status] ?? 3) - (order[b.status] ?? 3);
@@ -356,14 +358,20 @@ async function renderPlans(seq) {
       const taskHtml = tasks.length
         ? tasks.map(taskRowHtml).join('')
         : `<div class="empty" style="padding:14px">这个阶段还没有任务。</div>`;
+      const criteria = ph.criteria || {};
+      const phaseBadge = ph.status === 'completed' ? 'green' : ph.status === 'overdue' ? 'orange' : ph.status === 'active' ? 'teal' : 'gray';
+      const criteriaBits = [`任务完成率 ≥${criteria.min_task_pct ?? 100}%`];
+      if (ph.test_count) criteriaBits.push(`测试均分 ≥${criteria.min_avg_score ?? 60}%`);
+      if (ph.deliverable_total && criteria.require_deliverables !== false) criteriaBits.push('交付物全部提交');
       return `<details class="phase" data-phase-id="${ph.id}" ${state.openPhases.has(Number(ph.id)) ? 'open' : ''}>
         <summary>
           <div class="phase-left">
             <div class="phase-num">${idx + 1}</div>
             <div>
-              <div class="phase-name">${esc(ph.name)}</div>
+              <div class="phase-name-row"><span class="phase-name">${esc(ph.name)}</span><span class="badge ${phaseBadge}">${esc(ph.status_label || PHASE_STATUS_LABEL[ph.status] || ph.status || '未开始')}</span></div>
               ${ph.goal ? `<div class="phase-goal">${esc(ph.goal)}</div>` : ''}
-              <div class="phase-progress"><div class="progress"><span style="width:${Math.min(100, Number(ph.progress) || 0)}%"></span></div><span class="tiny muted">${ph.completed_count}/${ph.task_count}</span></div>
+              <div class="phase-progress"><div class="progress"><span style="width:${Math.min(100, Number(ph.progress) || 0)}%"></span></div><span class="tiny muted">${ph.completed_count}/${ph.task_count} 任务</span></div>
+              <div class="phase-requirement"><span>${esc(ph.requirement_summary || '')}</span><span class="phase-criteria">${esc(criteriaBits.join(' · '))}</span></div>
             </div>
           </div>
           <div class="phase-dates">${fmtDateFull(ph.start_date)} ~ ${fmtDateFull(ph.end_date)}</div>
@@ -419,21 +427,58 @@ async function renderPlans(seq) {
     });
   });
 }
+function taskRuleBadge(t) {
+  if (t.completed) return '<span class="badge green">已达标 · 自动勾选</span>';
+  if (t.rule_status === 'blocked') return '<span class="badge orange">待补充条件</span>';
+  if (t.rule_status === 'met') return '<span class="badge green">条件已满足</span>';
+  if (t.rule && t.rule.kind === 'manual') return '<span class="badge gray">手动确认</span>';
+  return `<span class="badge gold">${esc(t.rule_label || '进行中')}</span>`;
+}
+function taskRequirementsHtml(t) {
+  const reqs = t.requirements || [];
+  if (!reqs.length) return '';
+  return `<div class="task-req-list">${reqs.map((r) => `
+    <div class="task-req ${r.met ? 'met' : r.blocked ? 'blocked' : ''}">
+      <span class="task-req-mark">${r.met ? '✓' : r.blocked ? '!' : '○'}</span>
+      <span class="task-req-text"><b>${esc(r.label || '')}</b>：${esc(r.text || '')}<span class="task-req-detail">${esc(r.detail || '')}</span></span>
+    </div>`).join('')}</div>`;
+}
+function taskProgressHtml(t) {
+  const pg = t.progress || {};
+  const pct = Math.min(100, Number(pg.percent) || 0);
+  return `<div class="task-progress"><div class="progress"><span style="width:${pct}%"></span></div><span class="tiny muted">${pg.met_count || 0}/${pg.requirement_count || 0} 项条件 · ${Math.round(pct)}%</span></div>`;
+}
+function taskLinkButtons(t, includeStart = true) {
+  let html = '';
+  for (const l of (t.links || [])) {
+    if (l.kind === 'detail') continue;
+    html += `<a class="btn ghost sm" href="${esc(l.href)}">${esc(l.label)}</a>`;
+  }
+  if (includeStart && t.rule && t.rule.kind === 'test' && t.test_info && t.test_info.can_start) {
+    html += `<button class="btn primary sm" data-action="start-task-test" data-id="${t.id}">开始测试</button>`;
+  }
+  html += `<button class="btn soft sm" data-action="open-task" data-id="${t.id}">详情 / 交付物</button>`;
+  return html;
+}
 function taskRowHtml(t) {
   const meta = [];
   meta.push(`<span class="badge gray">${fmtDateFull(t.task_date)}</span>`);
   if (t.type_label) meta.push(`<span class="badge">${esc(t.type_label)}</span>`);
-  if (t.priority === 'high') meta.push('<span class="badge red">高优先</span>');
-  if (t.priority === 'low') meta.push('<span class="badge gray">低优先</span>');
+  if (PRIORITY_ORDER[t.priority] === 0) meta.push('<span class="badge red">P0 最高优先</span>');
+  else if (PRIORITY_ORDER[t.priority] === 2) meta.push('<span class="badge gray">P2</span>');
   if (t.chapter_name) meta.push(`<span class="badge">${esc(t.chapter_name)}</span>`);
   if (t.estimated_minutes) meta.push(`<span class="tiny muted">预计 ${t.estimated_minutes} 分钟</span>`);
   if (t.status === 'skipped') meta.push('<span class="badge orange">已跳过</span>');
+  const isAuto = t.rule && t.rule.kind !== 'manual';
   return `<div class="task-row ${t.completed ? 'done' : ''}">
-    <input type="checkbox" class="task-check" ${t.completed ? 'checked' : ''} data-action="toggle-task" data-task-id="${t.id}" data-completed="${t.completed ? '1' : '0'}" aria-label="完成任务">
+    <input type="checkbox" class="task-check" ${t.completed ? 'checked' : ''} ${isAuto ? 'disabled' : ''} data-action="toggle-task" data-task-id="${t.id}" data-completed="${t.completed ? '1' : '0'}" title="${isAuto ? '自动判定任务：达标后系统会自动勾选' : '手动确认任务'}" aria-label="完成任务">
     <div class="task-main">
-      <div class="task-title">${esc(t.title)}</div>
+      <div class="task-title-line"><div class="task-title">${esc(t.title)}</div>${taskRuleBadge(t)}</div>
       ${t.description ? `<div class="task-desc">${esc(t.description)}</div>` : ''}
       <div class="task-meta">${meta.join('')}</div>
+      ${taskProgressHtml(t)}
+      ${taskRequirementsHtml(t)}
+      <div class="task-links">${taskLinkButtons(t)}</div>
     </div>
     <div class="btn-row">
       <button class="btn ghost sm" data-action="edit-task" data-id="${t.id}">编辑</button>
@@ -493,6 +538,7 @@ function openPhaseForm(planId, phaseId = null) {
   const phase = phaseId ? findPhase(planId, phaseId) : null;
   if (!plan) { toast('未找到所属计划', 'error'); return; }
   const isEdit = !!phase;
+  const criteria = phase?.criteria || { min_task_pct: 100, min_avg_score: 60, require_deliverables: true };
   openModal(isEdit ? '编辑阶段' : '添加阶段', `
     <form id="phase-form" data-plan-id="${plan.id}" data-phase-id="${isEdit ? phase.id : ''}">
       <div class="form-grid">
@@ -500,7 +546,11 @@ function openPhaseForm(planId, phaseId = null) {
         <div class="field"><label>开始日期</label><input class="input" type="date" id="phase-start" required value="${phase?.start_date || plan.start_date}"></div>
         <div class="field"><label>结束日期</label><input class="input" type="date" id="phase-end" required value="${phase?.end_date || plan.end_date}"></div>
         <div class="field span-2"><label>阶段目标</label><textarea class="textarea" id="phase-goal" rows="3" placeholder="这个阶段要完成什么…">${esc(phase?.goal || '')}</textarea></div>
+        <div class="field"><label>最少任务完成率（%）</label><input class="input" type="number" min="0" max="100" id="phase-min-task" value="${Number(criteria.min_task_pct ?? 100)}"></div>
+        <div class="field"><label>测试均分目标（%）</label><input class="input" type="number" min="0" max="100" id="phase-min-score" value="${Number(criteria.min_avg_score ?? 60)}"></div>
+        <div class="field span-2"><label class="check-inline"><input type="checkbox" id="phase-require-deliv" ${criteria.require_deliverables !== false ? 'checked' : ''}> 阶段内全部交付物必须提交</label></div>
       </div>
+      <div class="grade-hint" style="margin-top:8px">阶段只有在任务完成率、关联测试成绩和交付物都达标后才会自动完成；阶段完成不依赖手动勾选。</div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>取消</button>
         <button type="submit" class="btn primary">${isEdit ? '保存阶段' : '添加阶段'}</button>
@@ -515,6 +565,11 @@ async function submitPhaseForm(form) {
     start_date: $('#phase-start').value,
     end_date: $('#phase-end').value,
     goal: $('#phase-goal').value.trim(),
+    criteria: {
+      min_task_pct: Number($('#phase-min-task').value || 100),
+      min_avg_score: Number($('#phase-min-score').value || 60),
+      require_deliverables: $('#phase-require-deliv').checked,
+    },
   };
   try {
     let res;
@@ -548,7 +603,7 @@ async function openTaskForm(planId, phaseId = '', task = null) {
   const typeOptions = Object.entries(TASK_TYPE_LABEL).map(([k, v]) =>
     `<option value="${k}" ${(task?.task_type || 'study') === k ? 'selected' : ''}>${v}</option>`).join('');
   const priorityOptions = Object.entries(TASK_PRIORITY_LABEL).map(([k, v]) =>
-    `<option value="${k}" ${(task?.priority || 'normal') === k ? 'selected' : ''}>${v}</option>`).join('');
+    `<option value="${k}" ${(task?.priority || 'P1') === k ? 'selected' : ''}>${v}</option>`).join('');
   const statusField = isEdit ? `<div class="field"><label>任务状态</label><select class="select" id="task-status">${Object.entries(TASK_STATUS_LABEL).map(([k, v]) => `<option value="${k}" ${task.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>` : '';
   openModal(isEdit ? '编辑任务' : '添加任务', `
     <form id="task-form" data-plan-id="${plan.id}" data-task-id="${isEdit ? task.id : ''}">
@@ -564,6 +619,7 @@ async function openTaskForm(planId, phaseId = '', task = null) {
         <div class="field"><label>所属阶段</label><select class="select" id="task-phase">${phaseOptions}</select></div>
         ${statusField}
       </div>
+      <div class="grade-hint" style="margin-top:8px">完成任务条件会根据任务类型、标题与章节自动生成；任务详情里可以改为知识学习、测试达标、交付物或手动确认，并设置达标分数。</div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>取消</button>
         <button type="submit" class="btn primary">${isEdit ? '保存任务' : '添加任务'}</button>
@@ -614,6 +670,133 @@ async function toggleTask(el) {
     el.checked = currentlyDone;
     toast(err.message, 'error');
   }
+}
+
+async function openTaskDetail(taskId) {
+  let task;
+  let papers = [];
+  try {
+    const [taskRes, papersRes] = await Promise.all([api(`/api/tasks/${taskId}`), api('/api/papers')]);
+    task = taskRes;
+    papers = papersRes.items || [];
+  } catch (err) {
+    toast(err.message, 'error');
+    return;
+  }
+  const rule = task.rule || { kind: 'manual' };
+  const kind = rule.kind || 'manual';
+  const deliverable = task.deliverable || {};
+  const reqs = task.requirements || [];
+  const hasDeliverable = reqs.some((r) => r.code === 'deliverable');
+  const kindOpts = Object.entries(PLAN_RULE_KIND_LABEL).map(([k, v]) =>
+    `<option value="${k}" ${kind === k ? 'selected' : ''}>${v}</option>`).join('');
+  const modeOpts = Object.entries({ practice: '章节练习 / 错题 / 自定义', daily: '日测 / 周测', exam: '模拟 / 真题套卷' }).map(([k, v]) =>
+    `<option value="${k}" ${(rule.session_mode || 'practice') === k ? 'selected' : ''}>${v}</option>`).join('');
+  const paperOpts = `<option value="">自动选择套卷（按题量最多）</option>` + papers.map((p) =>
+    `<option value="${p.id}" ${Number(rule.paper_id) === Number(p.id) ? 'selected' : ''}>${esc(p.title)} · ${p.question_count} 题</option>`).join('');
+  const selectedCids = new Set((rule.chapter_ids || []).map(Number));
+  const chapterChecks = state.chapters.map((c) =>
+    `<label class="check-inline rule-chapter-item"><input type="checkbox" class="rule-chapter" value="${c.id}" ${selectedCids.has(Number(c.id)) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('');
+  const html = `
+    <div class="task-detail-top">
+      <div class="task-detail-title">${esc(task.title)}</div>
+      <div class="btn-row">${taskRuleBadge(task)}<span class="badge gray">${esc(task.type_label || '')}</span>${task.chapter_name ? `<span class="badge">${esc(task.chapter_name)}</span>` : ''}</div>
+    </div>
+    ${task.description ? `<p class="task-detail-desc">${esc(task.description)}</p>` : ''}
+    <div class="task-meta"><span class="badge gray">计划日期 ${fmtDateFull(task.task_date)}</span>${task.estimated_minutes ? `<span class="tiny muted">预计 ${task.estimated_minutes} 分钟</span>` : ''}${task.completed_at ? `<span class="tiny muted">完成于 ${fmtDateTime(task.completed_at)}</span>` : ''}</div>
+    <div class="task-detail-card">
+      <div class="task-detail-card-title">完成进度 <span>${Math.round(Number(task.progress?.percent) || 0)}%</span></div>
+      ${taskProgressHtml(task)}
+      ${taskRequirementsHtml(task)}
+      <div class="task-links">${taskLinkButtons(task, false)}</div>
+    </div>
+    ${hasDeliverable ? `<form id="task-deliverable-form" data-task-id="${task.id}" class="task-detail-section">
+      <h4>提交交付物</h4>
+      <div class="field"><label>学习产出 / 复盘内容</label><textarea class="textarea" id="deliverable-content" rows="4" placeholder="写下本次任务的产出：笔记摘要、错题清单、复盘总结、绘图步骤或代码…">${esc(deliverable.content || '')}</textarea></div>
+      <div class="field"><label>相关链接（可选）</label><input class="input" id="deliverable-link" value="${esc(deliverable.link || '')}" placeholder="例如本地文件路径、题库链接或 https://..."></div>
+      <div class="btn-row"><button class="btn primary sm" type="submit">保存交付物</button><span class="tiny muted">保存后自动重新判定任务和阶段</span></div>
+    </form>` : ''}
+    <details class="task-rule-box">
+      <summary>调整完成条件（高级）</summary>
+      <form id="task-rule-form" data-task-id="${task.id}">
+        <div class="form-grid">
+          <div class="field"><label>完成条件类型</label><select class="select" id="rule-kind">${kindOpts}</select></div>
+          <div class="field" data-rule-group="knowledge"><label>知识点掌握率目标（%）</label><input class="input" type="number" min="1" max="100" id="rule-knowledge-pct" value="${Number(rule.target_mastery_pct || 70)}"></div>
+        </div>
+        <div data-rule-group="test">
+          <div class="form-grid" style="margin-top:10px">
+            <div class="field"><label>最少完成题数</label><input class="input" type="number" min="1" max="200" id="rule-min-questions" value="${Number(rule.min_questions || 10)}"></div>
+            <div class="field"><label>最低得分率（%）</label><input class="input" type="number" min="0" max="100" id="rule-min-score" value="${Number(rule.min_score_pct ?? 60)}"></div>
+            <div class="field"><label>可计入测试类型</label><select class="select" id="rule-mode">${modeOpts}</select></div>
+            <div class="field"><label>指定套卷（可选）</label><select class="select" id="rule-paper">${paperOpts}</select></div>
+          </div>
+          <label class="check-inline" style="margin-top:8px"><input type="checkbox" id="rule-require-paper" ${rule.require_paper ? 'checked' : ''}> 必须完成一张套卷（未指定时自动选最大套卷）</label>
+          <div class="rule-chapters"><span class="tiny muted">参与判定的章节（未选套卷时生效）</span><div>${chapterChecks}</div></div>
+        </div>
+        <label class="check-inline" data-rule-group="deliverable-toggle" style="margin-top:8px"><input type="checkbox" id="rule-deliverable" ${rule.deliverable_required ? 'checked' : ''}> 同时要求提交交付物</label>
+        <div class="modal-actions"><button type="button" class="btn" data-close-modal>取消</button><button type="submit" class="btn primary">保存完成条件</button></div>
+      </form>
+    </details>`;
+  openModal(`任务详情 · ${task.title}`, html, { wide: true });
+  const kindSel = $('#rule-kind');
+  if (kindSel) {
+    const sync = () => {
+      const cur = kindSel.value;
+      $$('[data-rule-group]').forEach((node) => {
+        const group = node.dataset.ruleGroup;
+        let show = group === cur;
+        if (group === 'deliverable-toggle') show = cur === 'knowledge' || cur === 'test';
+        node.style.display = show ? '' : 'none';
+      });
+    };
+    kindSel.addEventListener('change', sync);
+    sync();
+  }
+}
+
+async function submitTaskDeliverableForm(form) {
+  const id = Number(form.dataset.taskId);
+  const content = $('#deliverable-content').value.trim();
+  const link = $('#deliverable-link').value.trim();
+  if (!content && !link) {
+    toast('请填写交付物内容或链接', 'error');
+    return;
+  }
+  try {
+    await api(`/api/tasks/${id}/deliverable`, { method: 'PUT', body: { content, link } });
+    toast('交付物已保存，进度已重新判定');
+    closeModal(true);
+    await resolveRoute();
+    await openTaskDetail(id);
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+async function submitTaskRuleForm(form) {
+  const id = Number(form.dataset.taskId);
+  const kind = $('#rule-kind').value;
+  const rule = { kind };
+  if (kind === 'knowledge') {
+    rule.target_mastery_pct = Number($('#rule-knowledge-pct').value || 70);
+    rule.deliverable_required = $('#rule-deliverable')?.checked || false;
+  } else if (kind === 'test') {
+    rule.min_questions = Number($('#rule-min-questions').value || 10);
+    rule.min_score_pct = Number($('#rule-min-score').value || 60);
+    rule.session_mode = $('#rule-mode').value;
+    const paperVal = $('#rule-paper').value;
+    rule.paper_id = paperVal ? Number(paperVal) : null;
+    rule.require_paper = $('#rule-require-paper').checked;
+    rule.chapter_ids = $$('#task-rule-form .rule-chapter:checked').map((el) => Number(el.value));
+    rule.deliverable_required = $('#rule-deliverable')?.checked || false;
+  } else if (kind === 'deliverable') {
+    rule.deliverable_required = true;
+  }
+  try {
+    await api(`/api/tasks/${id}`, { method: 'PUT', body: { rule } });
+    toast('完成条件已更新');
+    closeModal(true);
+    await resolveRoute();
+    await openTaskDetail(id);
+  } catch (err) { toast(err.message, 'error'); }
 }
 
 /* =========================================================
@@ -957,6 +1140,34 @@ async function handleAction(action, el) {
     case 'quiz-prev': if (state.quiz) await goQuiz(state.quiz.index - 1); break;
     case 'quiz-next': if (state.quiz) await goQuiz(state.quiz.index + 1); break;
     case 'toggle-task': await toggleTask(el); break;
+    case 'open-task': await openTaskDetail(Number(el.dataset.id)); break;
+    case 'start-task-test': {
+      const old = el.textContent;
+      el.disabled = true;
+      el.textContent = '准备测试…';
+      try {
+        const res = await api(`/api/tasks/${Number(el.dataset.id)}/test`, { method: 'POST', body: {} });
+        closeModal(true);
+        toast('已按任务条件生成测试');
+        navigate(`/session/${res.id}`);
+      } finally {
+        if (el.isConnected) { el.disabled = false; el.textContent = old; }
+      }
+      break;
+    }
+    case 'sync-plans': {
+      const old = el.textContent;
+      el.disabled = true;
+      el.textContent = '刷新中…';
+      try {
+        const res = await api('/api/plans/sync', { method: 'POST', body: {} });
+        toast(`进度已刷新${res.updated ? `，更新 ${res.updated} 项` : ''}`);
+        await resolveRoute();
+      } finally {
+        if (el.isConnected) { el.disabled = false; el.textContent = old; }
+      }
+      break;
+    }
     case 'wrong-tab': {
       state.wrongTab = el.dataset.tab || 'pending';
       if (location.hash.includes('?tab=')) navigate('/wrong'); else await resolveRoute();
@@ -1090,6 +1301,8 @@ async function handleSubmit(e) {
     else if (id === 'plan-form') await submitPlanForm(form);
     else if (id === 'phase-form') await submitPhaseForm(form);
     else if (id === 'task-form') await submitTaskForm(form);
+    else if (id === 'task-deliverable-form') await submitTaskDeliverableForm(form);
+    else if (id === 'task-rule-form') await submitTaskRuleForm(form);
     else if (id === 'settings-form') await submitSettingsForm(form);
     else if (id === 'ai-settings-form') await submitAiSettingsForm(form);
     else if (id === 'ai-route-form') await submitAiRouteForm(form);

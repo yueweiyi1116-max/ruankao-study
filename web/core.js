@@ -424,6 +424,33 @@ async function resolveRoute() {
 /* =========================================================
    1. 备考概览
    ========================================================= */
+function dashboardTaskHtml(t, compact = false) {
+  const isAuto = t.rule && t.rule.kind !== 'manual';
+  const links = (t.links || []).filter((l) => l.kind !== 'detail');
+  const showLinks = compact ? links.slice(0, 1) : links.slice(0, 2);
+  const pg = t.progress || {};
+  const pct = Math.min(100, Number(pg.percent) || 0);
+  const badge = t.completed ? '已达标' : t.rule_status === 'blocked' ? '待补充条件' : (t.rule_label || '进行中');
+  const badgeCls = t.completed ? 'green' : t.rule_status === 'blocked' ? 'orange' : 'gold';
+  const reqs = (t.requirements || []).map((r) => `${r.met ? '✓' : r.blocked ? '⚠' : '○'} ${r.text}`).join(' · ');
+  const meta = [t.type_label || '', t.chapter_name || '', t.estimated_minutes ? `预计 ${t.estimated_minutes} 分钟` : '', t.task_date ? fmtDateFull(t.task_date) : ''].filter(Boolean).map((x) => esc(x)).join(' · ');
+  return `<div class="task-mini task-mini-rich ${t.completed ? 'done' : ''} ${t.rule_status === 'blocked' ? 'blocked' : ''}">
+    <input type="checkbox" class="task-check" ${t.completed ? 'checked' : ''} ${isAuto ? 'disabled' : ''} data-action="toggle-task" data-task-id="${t.id}" data-completed="${t.completed ? '1' : '0'}" title="${isAuto ? '自动判定任务：达标后系统会自动勾选' : '手动确认任务'}" aria-label="完成任务">
+    <div class="task-mini-body">
+      <div class="task-mini-top"><span class="task-mini-title">${esc(t.title)}</span><span class="badge ${badgeCls}">${esc(badge)}</span></div>
+      ${t.description ? `<div class="task-mini-desc">${esc(t.description)}</div>` : ''}
+      <div class="task-mini-meta">${meta}</div>
+      <div class="task-mini-progress"><div class="progress"><span style="width:${pct}%"></span></div><span class="tiny muted">${pg.met_count || 0}/${pg.requirement_count || 0} 条件 · ${Math.round(pct)}%</span></div>
+      ${reqs ? `<div class="task-mini-req">${esc(reqs)}</div>` : ''}
+      <div class="task-mini-actions">
+        ${showLinks.map((l) => `<a class="btn ghost sm" href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}
+        ${t.rule && t.rule.kind === 'test' && t.test_info && t.test_info.can_start ? `<button class="btn primary sm" data-action="start-task-test" data-id="${t.id}">开始测试</button>` : ''}
+        <button class="btn soft sm" data-action="open-task" data-id="${t.id}">查看详情 / 交付物</button>
+      </div>
+    </div>
+  </div>`;
+}
+
 async function renderDashboard(seq) {
   const dash = await api('/api/dashboard');
   if (!isCurrent(seq)) return;
@@ -443,24 +470,20 @@ async function renderDashboard(seq) {
   setHeader('备考概览', `${greet}，稳步向前`, `<button class="btn soft sm" data-action="sync-import">同步资料</button><button class="btn primary sm" data-action="start-practice" data-count="15">随机练 15 题</button>`);
 
   const todayTasksHtml = (dash.today_tasks || []).length
-    ? dash.today_tasks.map((t) => `
-      <div class="task-mini ${t.completed ? 'done' : ''}">
-        <input type="checkbox" class="task-check" ${t.completed ? 'checked' : ''} data-action="toggle-task" data-task-id="${t.id}" data-completed="${t.completed ? '1' : '0'}" aria-label="完成任务">
-        <div>
-          <div class="task-mini-title">${esc(t.title)}</div>
-          <div class="task-mini-meta">${esc(t.type_label || '')}${t.estimated_minutes ? ` · 预计 ${t.estimated_minutes} 分钟` : ''}${t.chapter_name ? ` · ${esc(t.chapter_name)}` : ''}</div>
-        </div>
-      </div>`).join('')
+    ? dash.today_tasks.map((t) => dashboardTaskHtml(t)).join('')
     : `<div class="empty" style="padding:24px 10px">今日没有待办任务。<br><a href="#/plans" style="color:var(--teal);font-weight:600">去学习计划里添加一条</a>，或者直接开始一组练习。</div>`;
+
+  const upcomingHtml = (dash.upcoming_tasks || []).length ? `
+    <div class="card card-pad" style="margin-top:14px">
+      <div class="section-title" style="margin:0 0 8px"><h2 style="font-size:16px">接下来要做的任务</h2><span class="sub">${dash.upcoming_tasks.length} 项</span></div>
+      ${dash.upcoming_tasks.map((t) => dashboardTaskHtml(t, true)).join('')}
+      <div style="margin-top:8px"><a class="btn soft sm" href="#/plans">查看完整学习计划（共 ${s.active_plan_tasks_total} 个任务）</a></div>
+    </div>` : '';
 
   const overdueHtml = (dash.overdue_tasks || []).length ? `
     <div class="card card-pad" style="margin-top:14px;border-color:#e7c5b6;background:#fffaf5">
       <div class="section-title" style="margin:0 0 8px"><h2 style="font-size:16px;color:var(--terracotta)">待补的逾期任务</h2><span class="sub">${dash.overdue_tasks.length} 项</span></div>
-      ${dash.overdue_tasks.slice(0, 5).map((t) => `
-        <div class="task-mini">
-          <input type="checkbox" class="task-check" data-action="toggle-task" data-task-id="${t.id}" data-completed="0" aria-label="完成任务">
-          <div><div class="task-mini-title">${esc(t.title)}</div><div class="task-mini-meta">计划日期 ${fmtDateFull(t.task_date)} · ${esc(t.type_label || '')}</div></div>
-        </div>`).join('')}
+      ${dash.overdue_tasks.slice(0, 5).map((t) => dashboardTaskHtml(t, true)).join('')}
       <div style="margin-top:8px"><a class="btn soft sm" href="#/plans">查看全部计划任务</a></div>
     </div>` : '';
 
@@ -528,10 +551,12 @@ async function renderDashboard(seq) {
           ${todayTasksHtml}
           <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <div class="progress" style="flex:1;min-width:120px"><span style="width:${planPct}%"></span></div>
-            <span class="small muted">总计划已完成 ${s.active_plan_tasks_done}/${s.active_plan_tasks_total}（${planPct}%）</span>
+            <span class="small muted">全计划已完成 ${s.active_plan_tasks_done}/${s.active_plan_tasks_total}（${planPct}%）</span>
+            <a class="btn ghost sm" href="#/plans">查看全部任务</a>
           </div>
         </div>
         ${overdueHtml}
+        ${upcomingHtml}
       </div>
       <div>
         <div class="card card-pad">
@@ -572,7 +597,7 @@ async function renderPapers(seq, query) {
     if (p.completed_count) stats.push(`<span>已做 <b>${p.completed_count}</b> 次</span>`);
     if (p.last_accuracy !== null && p.last_accuracy !== undefined) stats.push(`<span>最近正确率 <b class="${accuracyClass(p.last_accuracy)}">${p.last_accuracy}%</b></span>`);
     if (p.best_score !== null && p.best_score !== undefined) stats.push(`<span>最高 <b>${fmtScore(p.best_score)}</b> 分</span>`);
-    return `<div class="card paper-card">
+    return `<div class="card paper-card" data-paper-id="${p.id}">
       <div class="paper-top">
         <span class="badge ${badgeCls}">${kindLabel}</span>
         <div class="btn-row">${p.chapter_name ? `<span class="badge">${esc(p.chapter_name)}</span>` : ''}${inProgress ? '<span class="badge orange">进行中</span>' : ''}</div>
@@ -591,4 +616,11 @@ async function renderPapers(seq, query) {
     <div class="tabs">${tabs}</div>
     ${data.items.length ? `<div class="paper-grid">${cards}</div>` : `<div class="card card-pad"><div class="empty"><div class="empty-mark">∅</div>这个分类下还没有套卷。</div></div>`}
     <p class="small muted" style="margin-top:14px">做完套卷提交后会自动判分；错题会自动进入错题本，按复习节奏推进。</p>`;
+  if (query.paper) {
+    const target = viewEl().querySelector(`.paper-card[data-paper-id="${Number(query.paper)}"]`);
+    if (target) {
+      target.classList.add('paper-focus');
+      requestAnimationFrame(() => target.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    }
+  }
 }
