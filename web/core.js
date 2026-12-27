@@ -246,11 +246,177 @@ function uiConfirm(message, opts = {}) {
 }
 
 /* ---------- Markdown 渲染 ---------- */
+/* 轻量 LaTeX 公式渲染：无需在线字体/CDN，覆盖软考 AI 回答中常见的上下标、分式、根号、关系符与希腊字母。 */
+const MATH_SYMBOLS = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η',
+  theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π',
+  rho: 'ρ', sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠', lt: '<', gt: '>', approx: '≈', sim: '∼',
+  simeq: '≃', equiv: '≡', propto: '∝', pm: '±', mp: '∓', times: '×', cdot: '·', div: '÷', ast: '∗',
+  star: '⋆', circ: '∘', bullet: '•', oplus: '⊕', otimes: '⊗', land: '∧', wedge: '∧', lor: '∨', vee: '∨',
+  neg: '¬', lnot: '¬', to: '→', rightarrow: '→', leftarrow: '←', leftrightarrow: '↔',
+  Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔', mapsto: '↦', in: '∈', notin: '∉', ni: '∋',
+  subset: '⊂', subseteq: '⊆', supset: '⊃', supseteq: '⊇', cup: '∪', cap: '∩', emptyset: '∅',
+  varnothing: '∅', forall: '∀', exists: '∃', infty: '∞', partial: '∂', nabla: '∇', sum: 'Σ',
+  prod: 'Π', int: '∫', iint: '∬', oint: '∮', ldots: '…', dots: '…', cdots: '⋯', vdots: '⋮',
+  ddots: '⋱', prime: '′', degree: '°', angle: '∠', triangle: '△', perp: '⊥', parallel: '∥',
+  cong: '≅', because: '∵', therefore: '∴', langle: '⟨', rangle: '⟩', lfloor: '⌊', rfloor: '⌋',
+  lceil: '⌈', rceil: '⌉', lbrace: '{', rbrace: '}', backslash: '\\', vert: '|', Vert: '‖',
+};
+const MATH_OPS = {
+  log: 'log', ln: 'ln', lg: 'lg', sin: 'sin', cos: 'cos', tan: 'tan', cot: 'cot', sec: 'sec', csc: 'csc',
+  lim: 'lim', max: 'max', min: 'min', gcd: 'gcd', lcm: 'lcm', mod: 'mod', bmod: 'mod', arcsin: 'arcsin',
+  arccos: 'arccos', arctan: 'arctan', det: 'det', dim: 'dim', ker: 'ker', deg: 'deg', exp: 'exp',
+};
+function mathReadGroup(s, pos) {
+  let i = pos;
+  while (i < s.length && /\s/.test(s[i])) i++;
+  if (s[i] === '{') {
+    const start = i + 1;
+    let depth = 0;
+    for (; i < s.length; i++) {
+      if (s[i] === '\\') { i++; continue; }
+      if (s[i] === '{') depth++;
+      else if (s[i] === '}') {
+        depth--;
+        if (depth === 0) return { content: s.slice(start, i), end: i + 1 };
+      }
+    }
+    return { content: s.slice(start), end: s.length };
+  }
+  if (i >= s.length) return { content: '', end: i };
+  if (s[i] === '\\') {
+    const m = /^\\([A-Za-z]+|.)/.exec(s.slice(i));
+    if (m) return { content: m[0], end: i + m[0].length };
+  }
+  return { content: s[i], end: i + 1 };
+}
+function mathParse(s) {
+  let out = '';
+  let i = 0;
+  const arg = () => {
+    const g = mathReadGroup(s, i);
+    i = g.end;
+    return mathParse(g.content);
+  };
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '\\') {
+      const m = /^\\([A-Za-z]+|.)/.exec(s.slice(i));
+      if (!m) { i++; continue; }
+      const cmd = m[1];
+      i += m[0].length;
+      if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac') {
+        const num = arg();
+        const den = arg();
+        out += `<span class="math-frac"><span class="math-num">${num}</span><span class="math-den">${den}</span></span>`;
+      } else if (cmd === 'binom' || cmd === 'dbinom' || cmd === 'tbinom') {
+        const top = arg();
+        const bottom = arg();
+        out += `<span class="math-binom">(<span class="math-frac"><span class="math-num">${top}</span><span class="math-den">${bottom}</span></span>)</span>`;
+      } else if (cmd === 'sqrt') {
+        let j = i;
+        while (j < s.length && /\s/.test(s[j])) j++;
+        let index = '';
+        if (s[j] === '[') {
+          const close = s.indexOf(']', j + 1);
+          if (close !== -1) { index = mathParse(s.slice(j + 1, close)); i = close + 1; }
+        }
+        const radicand = arg();
+        out += (index ? `<sup class="math-root-index">${index}</sup>` : '') + `<span class="math-sqrt">${radicand}</span>`;
+      } else if (cmd === 'text' || cmd === 'textrm' || cmd === 'textbf' || cmd === 'mathrm' || cmd === 'operatorname' || cmd === 'mathbf' || cmd === 'mathit' || cmd === 'mathbb' || cmd === 'mathcal' || cmd === 'texttt') {
+        const g = mathReadGroup(s, i);
+        i = g.end;
+        let inner = esc(g.content);
+        if (cmd === 'textbf' || cmd === 'mathbf') inner = `<strong>${inner}</strong>`;
+        else if (cmd === 'mathit') inner = `<em>${inner}</em>`;
+        else if (cmd === 'operatorname') inner = `<span class="math-op">${inner}</span>`;
+        out += `<span class="math-text">${inner}</span>`;
+      } else if (cmd === 'overline' || cmd === 'bar' || cmd === 'vec' || cmd === 'hat' || cmd === 'tilde') {
+        const inner = arg();
+        const cls = cmd === 'hat' ? 'math-hat' : (cmd === 'tilde' ? 'math-tilde' : 'math-overline');
+        out += `<span class="${cls}">${inner}</span>`;
+      } else if (cmd === 'left' || cmd === 'right') {
+        let j = i;
+        while (j < s.length && /\s/.test(s[j])) j++;
+        if (s[j] === '\\') {
+          const dm = /^\\([A-Za-z]+|.)/.exec(s.slice(j));
+          if (dm) {
+            i = j + dm[0].length;
+            out += MATH_SYMBOLS[dm[1]] ? esc(MATH_SYMBOLS[dm[1]]) : (dm[1] === '.' ? '' : esc(dm[1]));
+          }
+        } else if (s[j] && s[j] !== '.') {
+          i = j + 1;
+          out += esc(s[j]);
+        }
+      } else if (cmd === 'pmod') {
+        const inner = arg();
+        out += ` <span class="math-text">(mod ${inner})</span>`;
+      } else if (cmd === 'begin' || cmd === 'end') {
+        const g = mathReadGroup(s, i);
+        i = g.end;
+      } else if (cmd === 'quad') {
+        out += '&emsp;';
+      } else if (cmd === 'qquad') {
+        out += '&emsp;&emsp;';
+      } else if (cmd === ',' || cmd === ';' || cmd === ':' || cmd === ' ') {
+        out += '&thinsp;';
+      } else if (cmd === '!') {
+        /* 负间距，忽略 */
+      } else if (cmd === '\\') {
+        out += '<br>';
+      } else if (cmd === 'limits' || cmd === 'nolimits' || cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle') {
+        /* 排版指令，忽略 */
+      } else if (Object.prototype.hasOwnProperty.call(MATH_SYMBOLS, cmd)) {
+        out += esc(MATH_SYMBOLS[cmd]);
+      } else if (Object.prototype.hasOwnProperty.call(MATH_OPS, cmd)) {
+        out += ` <span class="math-op">${esc(MATH_OPS[cmd])}</span> `;
+      } else {
+        out += `<span class="math-text">${esc(cmd)}</span>`;
+      }
+    } else if (ch === '^' || ch === '_') {
+      const g = mathReadGroup(s, i + 1);
+      i = g.end;
+      const inner = mathParse(g.content);
+      out += ch === '^' ? `<sup>${inner}</sup>` : `<sub>${inner}</sub>`;
+    } else if (ch === '{') {
+      const g = mathReadGroup(s, i);
+      i = g.end;
+      out += mathParse(g.content);
+    } else if (ch === '}') {
+      i++;
+    } else if (ch === '&') {
+      out += ' ';
+      i++;
+    } else if (/\s/.test(ch)) {
+      out += ' ';
+      i++;
+    } else {
+      out += esc(ch);
+      i++;
+    }
+  }
+  return out;
+}
+function mathToHtml(tex, display = false) {
+  const source = String(tex ?? '').trim();
+  return `<span class="mathtex${display ? ' mathtex-display' : ''}">${mathParse(source)}</span>`;
+}
 function inlineMd(text) {
-  let s = esc(text);
-  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  let s = String(text ?? '');
+  const stash = [];
+  const protect = (html) => `\u0001${stash.push(html) - 1}\u0001`;
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => protect(`<code>${esc(code)}</code>`));
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => protect(`<span class="math-block">${mathToHtml(tex, true)}</span>`));
+  s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, tex) => protect(mathToHtml(tex)));
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => protect(`<span class="math-block">${mathToHtml(tex, true)}</span>`));
+  /* 行内公式：$ 内侧不能贴空白，且闭合 $ 后不能紧跟字母数字，避免把 "$5 到 $10"、"$HOME/$PATH" 误当公式。 */
+  s = s.replace(/\$(?!\s)([^$\n]*?[^\s$])\$(?![A-Za-z0-9_])/g, (_, tex) => protect(mathToHtml(tex)));
+  s = esc(s);
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  s = s.replace(/\u0001(\d+)\u0001/g, (_, idx) => stash[Number(idx)] || '');
   return s;
 }
 function isTableSep(line) {
@@ -269,6 +435,7 @@ function mdToHtml(md) {
   const isBlockStart = (line) =>
     /^\s*$/.test(line) || /^#{1,6}\s+/.test(line) || /^```/.test(line) || /^\s*>/.test(line) ||
     /^\s*([-*+]|\d+\.)\s+/.test(line) || /^\s*---+\s*$/.test(line) || /^\s*\|.*\|\s*$/.test(line);
+  const isBlockStart2 = (line) => isBlockStart(line) || /^\s*\$\$/.test(line) || /^\s*\\\[/.test(line);
   while (i < lines.length) {
     const line = lines[i];
     if (/^\s*$/.test(line)) { i++; continue; }
@@ -278,6 +445,34 @@ function mdToHtml(md) {
       while (i < lines.length && !/^```/.test(lines[i])) { buf.push(lines[i]); i++; }
       if (i < lines.length) i++;
       out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`);
+      continue;
+    }
+    const singleDisplay = line.match(/^\s*\$\$([\s\S]+?)\$\$\s*$/);
+    if (singleDisplay) {
+      out.push(`<div class="math-block">${mathToHtml(singleDisplay[1], true)}</div>`);
+      i++;
+      continue;
+    }
+    if (/^\s*\$\$/.test(line)) {
+      const buf = [line.replace(/^\s*\$\$/, '')];
+      i++;
+      while (i < lines.length && !/\$\$\s*$/.test(lines[i])) { buf.push(lines[i]); i++; }
+      if (i < lines.length) { buf.push(lines[i].replace(/\$\$\s*$/, '')); i++; }
+      out.push(`<div class="math-block">${mathToHtml(buf.join('\n'), true)}</div>`);
+      continue;
+    }
+    const singleBracket = line.match(/^\s*\\\[([\s\S]+?)\\\]\s*$/);
+    if (singleBracket) {
+      out.push(`<div class="math-block">${mathToHtml(singleBracket[1], true)}</div>`);
+      i++;
+      continue;
+    }
+    if (/^\s*\\\[/.test(line)) {
+      const buf = [line.replace(/^\s*\\\[/, '')];
+      i++;
+      while (i < lines.length && !/\\\]\s*$/.test(lines[i])) { buf.push(lines[i]); i++; }
+      if (i < lines.length) { buf.push(lines[i].replace(/\\\]\s*$/, '')); i++; }
+      out.push(`<div class="math-block">${mathToHtml(buf.join('\n'), true)}</div>`);
       continue;
     }
     const hm = line.match(/^(#{1,6})\s+(.*)$/);
@@ -323,7 +518,7 @@ function mdToHtml(md) {
     }
     const para = [line];
     i++;
-    while (i < lines.length && !isBlockStart(lines[i])) { para.push(lines[i]); i++; }
+    while (i < lines.length && !isBlockStart2(lines[i])) { para.push(lines[i]); i++; }
     out.push(`<p>${para.map((p) => inlineMd(p)).join('<br>')}</p>`);
   }
   return out.join('\n');

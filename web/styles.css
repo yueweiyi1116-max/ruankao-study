@@ -534,6 +534,17 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--teal); }
 .md hr { border: 0; border-top: 1px dashed var(--line-strong); margin: 17px 0; }
 .md strong { color: #1b2e2a; }
 .md a { color: var(--teal); }
+.mathtex { font-family: "Cambria Math", "STIX Two Math", "Times New Roman", serif; font-size: 1.04em; line-height: 1.5; }
+.mathtex-display { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; padding: 1px 3px; }
+.math-block { margin: 10px 0; padding: 8px 10px; background: #f8f2e6; border-left: 3px solid var(--gold); border-radius: 0 8px 8px 0; overflow-x: auto; text-align: center; line-height: 1.6; }
+.math-block .mathtex-display { display: inline-block; }
+.math-frac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 2px; line-height: 1.15; font-size: .92em; }
+.math-num { padding: 0 3px 2px; border-bottom: 1px solid currentColor; }
+.math-den { padding: 2px 3px 0; }
+.math-binom { display: inline-flex; align-items: center; gap: 1px; }
+.math-sqrt { display: inline-block; border-top: 1px solid currentColor; padding: 0 2px 0 1px; margin-left: 1px; }
+.math-root-index { font-size: .65em; margin-right: -1px; }
+.math-op { font-style: normal; margin: 0 1px; }
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 1240px) {
@@ -608,7 +619,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--teal); }
 .ai-context-label { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .ai-context-body { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 8px; }
 .ai-context-pre { white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 220px; overflow: auto; font-family: inherit; font-size: 12.5px; line-height: 1.7; color: var(--ink-2); }
-.ai-messages { flex: 1; overflow-y: auto; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; scroll-behavior: smooth; }
+.ai-messages { flex: 1; overflow-y: auto; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; overflow-anchor: none; }
 .ai-msg { display: flex; gap: 10px; max-width: 100%; }
 .ai-msg.user { flex-direction: row-reverse; }
 .ai-avatar { width: 32px; height: 32px; flex: 0 0 32px; border-radius: 10px; display: grid; place-items: center; font-size: 11.5px; font-weight: 700; background: var(--teal-soft); color: var(--teal); }
@@ -621,7 +632,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--teal); }
 .ai-user-text { white-space: pre-wrap; }
 .ai-bubble.md > :first-child { margin-top: 0; }
 .ai-bubble.md > :last-child { margin-bottom: 0; }
-.ai-stream-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-stream-text { overflow-wrap: anywhere; }
 .ai-welcome { margin: auto; max-width: 640px; text-align: center; padding: 24px 8px; }
 .ai-welcome-mark { width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center; margin: 0 auto 14px; background: linear-gradient(150deg, var(--teal), #0f3f3b); color: #f4e9cf; font-family: var(--font-serif); font-size: 24px; font-weight: 700; box-shadow: var(--shadow-sm); }
 .ai-welcome h2 { font-family: var(--font-serif); font-size: 24px; margin: 0 0 8px; }
@@ -699,7 +710,7 @@ body.ai-dock-dragging .ai-dock-head { cursor: grabbing; }
 .ai-dock-icon:hover { background: var(--teal-soft); color: var(--teal); }
 .ai-dock-notice { padding: 7px 12px; font-size: 11.5px; gap: 8px; align-items: center; flex: 0 0 auto; }
 .ai-dock-notice .btn { padding: 4px 8px; }
-.ai-dock-messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); min-height: 0; }
+.ai-dock-messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); min-height: 0; overflow-anchor: none; }
 .ai-dock-messages .ai-context { margin: 0; padding: 7px 9px; }
 .ai-dock-messages .ai-context-pre { max-height: 130px; }
 .ai-dock .ai-msg { gap: 7px; }
@@ -713,6 +724,8 @@ body.ai-dock-dragging .ai-dock-head { cursor: grabbing; }
 .ai-dock .ai-bubble li { margin: 2px 0; }
 .ai-dock .ai-bubble h1, .ai-dock .ai-bubble h2, .ai-dock .ai-bubble h3 { font-size: 13.5px; margin: 6px 0 3px; }
 .ai-dock .ai-bubble pre { max-width: 100%; overflow-x: auto; font-size: 11.5px; }
+.ai-dock .math-block { margin: 6px 0; padding: 5px 7px; }
+.ai-dock .mathtex { font-size: 1.08em; }
 .ai-dock-welcome { margin: auto; text-align: center; padding: 14px 4px; }
 .ai-dock-welcome .ai-welcome-mark { width: 46px; height: 46px; border-radius: 14px; font-size: 19px; margin-bottom: 10px; }
 .ai-dock-welcome h3 { font-family: var(--font-serif); font-size: 19px; margin: 0 0 6px; color: var(--ink); }

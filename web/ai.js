@@ -62,6 +62,17 @@ async function streamAiSse(url, payload, onEvent) {
   if (buffer.trim()) dispatch(buffer);
 }
 
+function anchorAiStreaming(root, pending) {
+  /* 只在新回答第一次出现文本时把视口定位到回答开头，之后不跟随增长，避免和用户抢滚动条。 */
+  if (!root || !pending || pending.dataset.scrollAnchored) return;
+  const rootRect = root.getBoundingClientRect();
+  const pendingRect = pending.getBoundingClientRect();
+  if (!rootRect.height && !rootRect.width) return;
+  pending.dataset.scrollAnchored = '1';
+  const target = root.scrollTop + pendingRect.top - rootRect.top - 8;
+  root.scrollTop = Math.max(0, target);
+}
+
 function updateAiStreaming(rootSelector, text, stage) {
   const root = document.querySelector(rootSelector);
   if (!root) return;
@@ -71,10 +82,10 @@ function updateAiStreaming(rootSelector, text, stage) {
   if (meta) meta.textContent = 'AI 答疑 · ' + (stage || (text ? '正在生成回答' : '正在思考'));
   const bubble = pending.querySelector('.ai-bubble');
   if (bubble) {
-    if (text) bubble.innerHTML = `<div class="ai-stream-text">${esc(text)}</div>`;
+    if (text) bubble.innerHTML = `<div class="ai-stream-text md">${mdToHtml(text)}</div>`;
     else bubble.innerHTML = '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>';
   }
-  root.scrollTop = root.scrollHeight;
+  if (text) anchorAiStreaming(root, pending);
 }
 
 function aiContextTypeLabel(type) {
@@ -199,7 +210,7 @@ function renderAiMessages(active) {
     <div class="ai-avatar">AI</div>
     <div class="ai-msg-body">
       <div class="ai-msg-meta">AI 答疑 · ${esc(streamingLabel)}</div>
-      <div class="ai-bubble md">${streaming ? `<div class="ai-stream-text">${esc(streaming)}</div>` : '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>'}</div>
+      <div class="ai-bubble md">${streaming ? `<div class="ai-stream-text md">${mdToHtml(streaming)}</div>` : '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>'}</div>
     </div>
   </div>` : '');
 }
@@ -242,6 +253,8 @@ function renderAiLayout(seq, opts = {}) {
   const sub = active && active.context_type && active.context_type !== 'none'
     ? `已带入${aiContextTypeLabel(active.context_type)}上下文 · 可继续追问`
     : '通用答疑 · 可针对知识点、错题与题目提问';
+  const prevMsgBox = opts.preserveScroll ? $('#aiMessages') : null;
+  const prevScrollTop = prevMsgBox ? prevMsgBox.scrollTop : null;
   viewEl().innerHTML = `<div class="ai-layout">
     <aside class="card ai-history" aria-label="历史对话">
       <div class="ai-history-head">
@@ -268,7 +281,7 @@ function renderAiLayout(seq, opts = {}) {
     </section>
   </div>`;
   const msgBox = $('#aiMessages');
-  if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+  if (msgBox) msgBox.scrollTop = prevScrollTop !== null ? prevScrollTop : msgBox.scrollHeight;
   if (opts.focusInput) {
     const input = $('#aiInput');
     if (input && !input.disabled) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
@@ -377,7 +390,7 @@ async function sendAiMessage() {
       const list = await api('/api/ai/conversations');
       state.ai.conversations = list.items || [];
     } catch (e) { /* 会话列表刷新失败不影响回答展示 */ }
-    if (state.currentPage === 'ai') renderAiLayout(state.navSeq);
+    if (state.currentPage === 'ai') renderAiLayout(state.navSeq, { preserveScroll: true });
   } catch (err) {
     state.ai.sending = false;
     state.ai.streamingText = '';
@@ -387,7 +400,7 @@ async function sendAiMessage() {
     if (cur && state.currentPage === 'ai') {
       try { state.ai.active = await api(`/api/ai/conversations/${cur.id}`); } catch (e) { /* 保留当前内容 */ }
     }
-    if (state.currentPage === 'ai') renderAiLayout(state.navSeq);
+    if (state.currentPage === 'ai') renderAiLayout(state.navSeq, { preserveScroll: true });
     toast(state.ai.error, 'error', 4500);
   }
 }
@@ -1214,6 +1227,8 @@ function renderAiDock(opts = {}) {
   ensureAiDock();
   const dock = $('#aiDock');
   if (!dock) return;
+  const prevBox = opts.preserveScroll ? $('#aiDockMessages') : null;
+  const prevScrollTop = prevBox ? prevBox.scrollTop : null;
   const d = state.aiDock;
   const active = d.active;
   const type = active && active.context_type ? active.context_type : 'none';
@@ -1249,7 +1264,7 @@ function renderAiDock(opts = {}) {
       <div class="ai-avatar">AI</div>
       <div class="ai-msg-body">
         <div class="ai-msg-meta">AI 答疑 · ${esc(streamingLabel)}</div>
-        <div class="ai-bubble md">${streaming ? `<div class="ai-stream-text">${esc(streaming)}</div>` : '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>'}</div>
+        <div class="ai-bubble md">${streaming ? `<div class="ai-stream-text md">${mdToHtml(streaming)}</div>` : '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>'}</div>
       </div>
     </div>` : '';
     body = `${renderAiContextBlock(active)}
@@ -1292,7 +1307,7 @@ function renderAiDock(opts = {}) {
       <div class="ai-dock-foot"><span>Enter 发送 · Shift+Enter 换行</span><span>${configured ? '回答由 AI 生成，请结合教程核对' : '配置后可向 AI 提问'}</span></div>
     </div>`;
   const msgBox = $('#aiDockMessages');
-  if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+  if (msgBox) msgBox.scrollTop = prevScrollTop !== null ? prevScrollTop : msgBox.scrollHeight;
   if (opts.focus) {
     const input = $('#aiDockInput');
     if (input && !input.disabled) {
@@ -1443,7 +1458,7 @@ async function sendAiDockMessage() {
     d.sending = false;
     d.streamingText = '';
     d.stage = '';
-    renderAiDock();
+    renderAiDock({ preserveScroll: true });
     try {
       const list = await api('/api/ai/conversations');
       state.ai.conversations = list.items || [];
@@ -1462,7 +1477,7 @@ async function sendAiDockMessage() {
       d.draft = question;
       d.quote = quote;
     }
-    renderAiDock();
+    renderAiDock({ preserveScroll: true });
     toast(d.error, 'error', 4500);
   }
 }
