@@ -34,13 +34,23 @@ def main():
     dbm.init_db(tmp_db)
     conn = dbm.connect(tmp_db)
     try:
+        # 隔离真实用户当天已完成的记录，避免临时测试任务被现有今天的测试成绩直接判为达标
+        today = svc._today()
+        conn.execute(
+            "UPDATE quiz_sessions SET completed_at = '1999-01-01' || substr(completed_at, 11) "
+            "WHERE substr(completed_at, 1, 10) = ?",
+            (today,),
+        )
+        # 章节笔记勾选状态也属于真实用户数据，临时测试库统一从“未完成”开始
+        conn.execute("UPDATE chapters SET notes_completed = 0")
+        conn.commit()
         # 1. 生产基线可迁移，12-27 重启版至少 115 个任务都已带完成规则（后续每日任务可继续追加）
         plans = svc.list_plans(conn, {})
         base_plan = next(p for p in plans["items"] if p["title"].startswith("软件设计师"))
         ok(base_plan["task_count"] >= 115, "重启基线计划不少于 115 个任务（含每日追加任务）")
         ok(all(t.get("rule") and t.get("requirements") for t in base_plan["tasks"]), "每个任务都补齐了规则与完成条件")
         effective_kinds = {t["rule"]["kind"] for t in base_plan["tasks"]}
-        ok(effective_kinds <= {"notes", "test", "combo", "manual"}, "原有任务只使用新规则类型")
+        ok(effective_kinds <= {"notes", "test", "combo", "wrong", "manual"}, "原有任务只使用新规则类型")
         ok({"test", "combo"} <= effective_kinds, "自动规则覆盖测试与笔记+测试组合任务")
         ok(len([t for t in base_plan["tasks"] if t["rule"]["kind"] == "combo" and any(r.get("code") == "notes" for r in t["requirements"])]) >= 2, "组合任务包含章节笔记条件")
         ok(all(t["rule_status"] != "blocked" for t in base_plan["tasks"]), "现有任务不因缺资料而阻塞")
@@ -53,7 +63,6 @@ def main():
         ok(len(phases) == 4 and all("criteria" in p and "requirement_summary" in p for p in phases), "四个阶段带门禁条件与摘要")
         ok(phases[0]["status"] == "active" and phases[1]["status"] == "pending", "阶段按日期门禁为 active/pending")
 
-        today = svc._today()
         plan = svc.create_plan(conn, {
             "title": "临时自动判定计划",
             "description": "自动化测试",

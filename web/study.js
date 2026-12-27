@@ -22,7 +22,7 @@ const TASK_TYPE_LABEL = { study: '学习', knowledge: '知识学习', practice: 
 const TASK_STATUS_LABEL = { pending: '待完成', completed: '已完成', skipped: '已跳过' };
 const TASK_PRIORITY_LABEL = { P0: 'P0 · 最高优先', P1: 'P1 · 重要', P2: 'P2 · 一般', high: '高优先级', normal: '普通', low: '低优先级' };
 const PRIORITY_ORDER = { P0: 0, high: 0, P1: 1, normal: 1, P2: 2, low: 2 };
-const PLAN_RULE_KIND_LABEL = { notes: '学习笔记完成', test: '测试达标', combo: '笔记 + 测试', manual: '手动确认' };
+const PLAN_RULE_KIND_LABEL = { notes: '学习笔记完成', test: '测试达标', combo: '笔记 + 测试', wrong: '错题回炉（清空到期）', manual: '手动确认' };
 const PHASE_STATUS_LABEL = { pending: '未开始', active: '进行中', overdue: '已逾期', completed: '已完成' };
 function historyStatusBadge(status) {
   if (status === 'completed') return '<span class="badge green">已完成</span>';
@@ -792,7 +792,7 @@ async function openTaskForm(planId, phaseId = '', task = null) {
         <div class="field"><label>所属阶段</label><select class="select" id="task-phase">${phaseOptions}</select></div>
         ${statusField}
       </div>
-      <div class="grade-hint" style="margin-top:8px">完成任务条件会根据任务类型、标题与章节自动生成；任务详情里可以改为学习笔记完成、测试达标、笔记 + 测试或手动确认。</div>
+      <div class="grade-hint" style="margin-top:8px">完成任务条件会根据任务类型、标题与章节自动生成；任务详情里可以改为学习笔记完成、测试达标、笔记 + 测试、错题回炉（清空到期）或手动确认。</div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal>取消</button>
         <button type="submit" class="btn primary">${isEdit ? '保存任务' : '添加任务'}</button>
@@ -899,7 +899,7 @@ async function openTaskDetail(taskId) {
       ${taskProgressHtml(task)}
       ${taskRequirementsHtml(task)}
       <div class="task-links">${taskLinkButtons(task, false)}</div>
-      <div class="task-detail-hint">自动判定：章节学习笔记在“知识点”页逐章勾选完成；测试在交卷并达到条件后自动计入；笔记和测试都达标后任务会自动完成，无需额外提交交付物。${kind === 'manual' ? ' 当前任务设置为手动确认。' : ''}</div>
+      <div class="task-detail-hint">${kind === 'wrong' ? '自动判定：当日到期的错题全部复习、标记已掌握或移出后，本任务会自动勾选，无需手动确认。' : '自动判定：章节学习笔记在“知识点”页逐章勾选完成；测试在交卷并达到条件后自动计入；笔记和测试都达标后任务会自动完成，无需额外提交交付物。'}${kind === 'manual' ? ' 当前任务设置为手动确认。' : ''}</div>
     </div>
     <form id="task-note-form" data-task-id="${task.id}" class="task-detail-section">
       <h4>任务备注 <span class="tiny muted">可选 · 不影响自动判定</span></h4>
@@ -925,7 +925,7 @@ async function openTaskDetail(taskId) {
           </div>
           <label class="check-inline" style="margin-top:8px"><input type="checkbox" id="rule-require-paper" ${rule.require_paper ? 'checked' : ''}> 必须完成一张套卷（未指定时自动选最大套卷）</label>
         </div>
-        <div class="grade-hint" style="margin-top:8px">笔记：在“知识点”页逐章勾选完成；测试：任意一次满足条件即达标，以最佳成绩为准；笔记 + 测试：两个条件都达标才会自动勾选。取消勾选笔记后，任务会自动恢复为未完成。</div>
+        <div class="grade-hint" style="margin-top:8px">笔记：在“知识点”页逐章勾选完成；测试：任意一次满足条件即达标，以最佳成绩为准；笔记 + 测试：两个条件都达标才会自动勾选；错题回炉：清空任务日到期的错题后自动勾选。任一条件不再满足时，任务会自动恢复为未完成。</div>
         <div class="modal-actions"><button type="button" class="btn" data-close-modal>取消</button><button type="submit" class="btn primary">保存完成条件</button></div>
       </form>
     </details>`;

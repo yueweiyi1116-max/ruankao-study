@@ -29,6 +29,16 @@ def main():
         tmp_db = tmp / "study.db"
         shutil.copy2(ROOT / "data" / "study.db", tmp_db)
         dbm.init_db(tmp_db)
+        conn_before = dbm.connect(tmp_db)
+        try:
+            base_row = conn_before.execute(
+                "SELECT * FROM study_plans WHERE uid=?", ("seed:baseline:2027h1",)
+            ).fetchone()
+            base_before = conn_before.execute(
+                "SELECT COUNT(*) c FROM plan_tasks WHERE plan_id=?", (base_row["id"],)
+            ).fetchone()["c"]
+        finally:
+            conn_before.close()
 
         source = tmp / "source"
         auto_dir = source / "08_自动化计划"
@@ -123,7 +133,7 @@ def main():
             ok(rule.get("kind") == "notes" and rule.get("chapter_ids") == [2], "新任务完成规则被保留")
             base = conn.execute("SELECT * FROM study_plans WHERE uid=?", ("seed:baseline:2027h1",)).fetchone()
             base_count = conn.execute("SELECT COUNT(*) c FROM plan_tasks WHERE plan_id=?", (base["id"],)).fetchone()["c"]
-            ok(base_count == 116, "既有基线计划可被追加任务（115 → 116）")
+            ok(base_count == base_before + 1, f"既有基线计划可被追加任务（{base_before} → {base_before + 1}）")
             added = conn.execute("SELECT * FROM plan_tasks WHERE uid=?", ("auto:test:2026-12-28:add1",)).fetchone()
             ok(added is not None and added["phase_id"] == conn.execute(
                 "SELECT id FROM study_phases WHERE uid=?", ("seed:baseline:2027h1:phase-1",)
@@ -135,7 +145,8 @@ def main():
             out2 = json.loads(second.stdout)["bundles"]
             pl_count = conn.execute("SELECT COUNT(*) c FROM study_plans").fetchone()["c"]
             task_count = conn.execute("SELECT COUNT(*) c FROM plan_tasks").fetchone()["c"]
-            ok(pl_count == 2 and base_count == 116 and task_count == 117, "重复同步保持幂等，不产生重复计划/任务")
+            ok(pl_count == 2 and base_count == base_before + 1 and task_count == base_count + 1,
+               "重复同步保持幂等，不产生重复计划/任务")
         finally:
             conn.close()
         ok(True, "重复同步返回统计：" + str(out2["plans"]) + " 条计划状态更新")

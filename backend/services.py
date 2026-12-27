@@ -36,8 +36,8 @@ TASK_TYPE_LABELS = {
 TASK_STATUSES = {"pending", "completed", "skipped"}
 PLAN_STATUSES = {"active", "completed", "archived"}
 MASTERY_STATUSES = {"not_started", "learning", "mastered"}
-TASK_RULE_KINDS = {"notes", "test", "combo", "manual"}
-TASK_AUTO_KINDS = {"notes", "test", "combo"}
+TASK_RULE_KINDS = {"notes", "test", "combo", "wrong", "manual"}
+TASK_AUTO_KINDS = {"notes", "test", "combo", "wrong"}
 PHASE_STATUS_LABELS = {
     "pending": "未开始", "active": "进行中", "overdue": "已逾期", "completed": "已完成",
 }
@@ -1479,6 +1479,7 @@ def add_wrong_book(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, 
             (qid, str(data.get("reason") or "手动加入"), str(data.get("note") or ""), "pending", ts, ts, _review_due(), "manual"),
         )
     conn.commit()
+    sync_plan_progress(conn)
     return {"ok": True}
 
 
@@ -1502,12 +1503,14 @@ def update_wrong_book(conn: sqlite3.Connection, qid: int, data: dict[str, Any]) 
         sets = ", ".join(f"{k}=?" for k in fields)
         conn.execute(f"UPDATE wrong_book SET {sets} WHERE question_id=?", list(fields.values()) + [qid])
         conn.commit()
+        sync_plan_progress(conn)
     return {"ok": True}
 
 
 def delete_wrong_book(conn: sqlite3.Connection, qid: int) -> dict[str, Any]:
     conn.execute("DELETE FROM wrong_book WHERE question_id=?", (qid,))
     conn.commit()
+    sync_plan_progress(conn)
     return {"ok": True}
 
 
@@ -1531,6 +1534,7 @@ def remove_correct_wrong_book(conn: sqlite3.Connection, data: dict[str, Any]) ->
         marks = ",".join("?" for _ in qids)
         conn.execute(f"DELETE FROM wrong_book WHERE question_id IN ({marks})", qids)
         conn.commit()
+        sync_plan_progress(conn)
     return {"ok": True, "removed": len(qids), "removed_question_ids": qids}
 
 
@@ -1613,6 +1617,10 @@ def _rule_chapters(rule: dict[str, Any]) -> list[int]:
 def _infer_task_rule(conn: sqlite3.Connection, task_type: str, chapter_id: int | None, title: str,
                      description: str = "") -> dict[str, Any]:
     text = f"{title or ''}\n{description or ''}"
+    if task_type == "review" and "错题回炉" in (title or "") and (
+        "到期" in (title or "") or "今日到期" in (description or "")
+    ):
+        return {"kind": "wrong"}
     cid = _safe_int(chapter_id) or None
     hint_text = text.replace("加密算法", "加密")
     cids: list[int] = []
@@ -1700,8 +1708,8 @@ def _normalize_task_rule(conn: sqlite3.Connection, raw: Any, task_type: str, cha
     if not isinstance(raw, dict) or not raw.get("kind") or raw.get("kind") not in TASK_RULE_KINDS or "deliverable_required" in raw:
         return _infer_task_rule(conn, task_type, chapter_id, title, description)
     kind = str(raw.get("kind"))
-    if kind == "manual":
-        return {"kind": "manual"}
+    if kind in ("manual", "wrong"):
+        return {"kind": kind}
     pid = _safe_int(raw.get("paper_id")) or None
     if pid and not conn.execute("SELECT 1 FROM papers WHERE id=?", (pid,)).fetchone():
         raise ApiError("关联套卷不存在", 404)
@@ -1960,6 +1968,29 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
     return req, info
 
 
+def _wrong_requirement(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    """错题回炉：任务日当天及之前到期的待复习错题清空后自动达标。"""
+    day = str(row["task_date"] or "").strip() or _today()
+    today = _today()
+    if day > today:
+        due = _due_wrong_count(conn, day)
+        met = False
+        detail = f"任务日期 {day} 尚未到，到期错题需在当天完成"
+    else:
+        due = _due_wrong_count(conn, day)
+        met = due == 0
+        detail = (
+            f"{day} 之前到期的错题已全部复习（剩余 0 题）"
+            if met else f"还有 {due} 道到期错题待复习，完成后自动勾选"
+        )
+    return {
+        "code": "wrong", "label": "到期错题回炉",
+        "text": f"清空 {day} 到期的错题（复习、标记已掌握或移出均计入）",
+        "met": met, "blocked": False, "ratio": 1.0 if met else 0.0,
+        "detail": detail, "due_count": due, "task_date": day,
+    }
+
+
 def _evaluate_task_rule(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any] | None = None) -> dict[str, Any]:
     rule = rule if rule is not None else _task_rule(conn, row)
     kind = str(rule.get("kind") or "manual")
@@ -1974,6 +2005,8 @@ def _evaluate_task_rule(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[s
         if kind == "combo":
             req["label"] = "章节测试"
         reqs.append(req)
+    elif kind == "wrong":
+        reqs.append(_wrong_requirement(conn, row))
     else:
         met = row["status"] == "completed"
         reqs.append({
