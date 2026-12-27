@@ -168,4 +168,8 @@ try {
   try { edge?.kill(); } catch {}
   await sleep(500);
   try { await fs.rm(PROFILE, { recursive: true, force: true }); } catch {}
+  // 清理本次测试写入的会话、错题记录与临时题目，避免污染学习数据。
+  try { if (sid) await api(`/api/sessions/${sid}`, 'DELETE'); } catch {}
+  try { if (qid) await api(`/api/wrong-book/${qid}`, 'DELETE'); } catch {}
+  try { if (qid) await api(`/api/questions/${qid}`, 'DELETE'); } catch {}
 }

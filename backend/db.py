@@ -250,6 +250,18 @@ CREATE TABLE IF NOT EXISTS ai_routes (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS exam_archives (
+    session_id INTEGER PRIMARY KEY REFERENCES quiz_sessions(id) ON DELETE CASCADE,
+    snapshot_json TEXT NOT NULL DEFAULT '{}',
+    evaluation_md TEXT NOT NULL DEFAULT '',
+    evaluation_meta_json TEXT NOT NULL DEFAULT '{}',
+    evaluation_status TEXT NOT NULL DEFAULT '',
+    evaluation_error TEXT NOT NULL DEFAULT '',
+    evaluation_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_questions_chapter ON questions(chapter_id, active);
 CREATE INDEX IF NOT EXISTS idx_questions_source ON questions(source_path, source_order);
 CREATE INDEX IF NOT EXISTS idx_questions_type ON questions(question_type, active);
@@ -264,6 +276,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_paper ON quiz_sessions(paper_id, started
 CREATE INDEX IF NOT EXISTS idx_ai_messages_conv ON ai_messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_ai_conversations_updated ON ai_conversations(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_routes_name ON ai_routes(name);
+CREATE INDEX IF NOT EXISTS idx_exam_archives_status ON exam_archives(evaluation_status);
 """
 
 

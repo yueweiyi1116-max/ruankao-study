@@ -189,7 +189,7 @@ function startQuiz(data) {
   stopQuizTimer();
   let firstUnanswered = data.questions.findIndex((q) => !q.attempt);
   if (firstUnanswered < 0) firstUnanswered = 0;
-  state.quiz = { sid: data.id, data, index: firstUnanswered, timer: null, drafts: {}, busy: false };
+  state.quiz = { sid: data.id, data, index: firstUnanswered, timer: null, drafts: {}, busy: false, pending: null };
   setHeader(`${data.mode_label || '练习'}`, data.title, `<button class="btn primary sm" data-action="quiz-submit">提交试卷</button><a class="btn soft sm" href="#/papers">返回套卷</a>`);
   viewEl().innerHTML = `
     <div class="quiz-head">
@@ -333,10 +333,12 @@ async function quizChoose(key) {
     }
     q.attempt = { ...(q.attempt || {}), user_answer: ans };
     renderQuizQuestion();
-    const ok = await saveQuizAnswer(q, ans);
+    quiz.pending = saveQuizAnswer(q, ans);
+    const ok = await quiz.pending;
     if (!ok) q.attempt = prev;
     renderQuizQuestion();
   } finally {
+    quiz.pending = null;
     quiz.busy = false;
   }
 }
@@ -350,10 +352,12 @@ async function quizSaveText() {
   quiz.drafts[q.id] = text;
   quiz.busy = true;
   try {
-    const ok = await saveQuizAnswer(q, [text]);
+    quiz.pending = saveQuizAnswer(q, [text]);
+    const ok = await quiz.pending;
     if (ok) toast('作答已保存', 'ok', 1400);
     renderQuizQuestion();
   } finally {
+    quiz.pending = null;
     quiz.busy = false;
   }
 }
@@ -375,6 +379,8 @@ async function goQuiz(index) {
   const quiz = state.quiz;
   if (!quiz) return;
   if (index < 0 || index >= quiz.data.questions.length) return;
+  // 切题时等待正在保存的作答，避免快速点“下一题”时丢失上一题或忽略下一题点击。
+  if (quiz.busy && quiz.pending) await quiz.pending;
   captureDraft();
   quiz.index = index;
   renderQuizQuestion();
@@ -385,6 +391,7 @@ async function submitQuiz() {
   if (!quiz || quizSubmitInFlight) return;
   quizSubmitInFlight = true;
   try {
+    if (quiz.busy && quiz.pending) await quiz.pending;
     captureDraft();
     const total = quiz.data.questions.length;
     const answered = quiz.data.questions.filter((q) => q.attempt).length;
@@ -433,8 +440,133 @@ function renderChoicesReview(q) {
     </div>`;
   }).join('')}</div>`;
 }
-function renderSessionResult(data) {
+const evaluationInFlight = new Set();
+function resultPageShows(sid) {
+  if (Number(state.resultSid) !== Number(sid)) return false;
+  const m = String(location.hash || '').match(/^#\/session\/(\d+)/);
+  return !!m && Number(m[1]) === Number(sid);
+}
+function evalTrendInfo(cmp) {
+  if (!cmp || !cmp.available) return { label: '首次测评 · 建立基线', cls: 'teal', icon: '◎' };
+  const delta = Number(cmp.delta_score_pct || 0);
+  if (delta > 0) return { label: `较上一阶段有进步 ${delta > 0 ? '+' : ''}${fmtScore(delta)} 分`, cls: 'green', icon: '↑' };
+  if (delta < 0) return { label: `较上一阶段回落 ${fmtScore(delta)} 分`, cls: 'red', icon: '↓' };
+  return { label: '与上一阶段基本持平', cls: 'gray', icon: '→' };
+}
+function renderSessionEvaluation(data) {
+  const sid = Number(data.id);
+  const ar = data.archive || {};
+  const snap = ar.snapshot || {};
+  const status = data.evaluation_status || ar.evaluation_status || '';
+  const md = data.evaluation_md || ar.evaluation_md || '';
+  const error = data.evaluation_error || ar.evaluation_error || '';
+  const meta = data.evaluation_meta || ar.evaluation_meta || {};
+  const cmp = snap.comparison || {};
+  const weak = snap.weak_chapters || [];
+  const statusMap = {
+    done: ['已生成', 'green'], pending: ['AI 生成中', 'gold'], failed: ['生成失败', 'red'],
+    stale: ['评分已变更 · 待更新', 'orange'], '': ['未生成', 'gray'],
+  };
+  const [statusText, statusCls] = statusMap[status] || [status, 'gray'];
+  const busy = status === 'pending' || evaluationInFlight.has(sid);
+  const actionText = busy ? '生成中…' : status === 'done' ? '重新生成' : status === 'failed' ? '重试生成' : status === 'stale' ? '更新评价' : '生成评价';
+  const prev = cmp.previous || null;
+  let cmpHtml;
+  if (cmp.available) {
+    const t = evalTrendInfo(cmp);
+    const prevAcc = prev && prev.objective_accuracy !== null && prev.objective_accuracy !== undefined ? `${fmtScore(prev.objective_accuracy)}%` : '—';
+    const curAcc = cmp.current_objective_accuracy !== null && cmp.current_objective_accuracy !== undefined ? `${fmtScore(cmp.current_objective_accuracy)}%` : '—';
+    const dAcc = cmp.delta_objective_accuracy === null || cmp.delta_objective_accuracy === undefined
+      ? '' : `${Number(cmp.delta_objective_accuracy) > 0 ? '+' : ''}${fmtScore(cmp.delta_objective_accuracy)} 个百分点`;
+    const dScore = cmp.delta_score_pct === null || cmp.delta_score_pct === undefined
+      ? '' : `${Number(cmp.delta_score_pct) > 0 ? '+' : ''}${fmtScore(cmp.delta_score_pct)} 个百分点`;
+    cmpHtml = `<div class="eval-compare ${cmp.improved === true ? 'up' : cmp.improved === false ? 'down' : ''}">
+      <div class="eval-compare-head">
+        <span class="badge ${t.cls}">${t.icon} ${esc(t.label)}</span>
+        <span class="small muted">上一阶段：${esc(prev?.title || '未命名')} · ${esc(prev?.mode_label || '')} · ${fmtDateTime(prev?.completed_at)}</span>
+      </div>
+      <div class="eval-metrics">
+        <div class="eval-metric"><span>得分率</span><b>${fmtScore(prev?.score_pct ?? 0)}% → ${fmtScore(cmp.current_score_pct ?? 0)}%</b><em>${esc(dScore)}</em></div>
+        <div class="eval-metric"><span>客观正确率</span><b>${prevAcc} → ${curAcc}</b><em>${esc(dAcc)}</em></div>
+      </div>
+      <p class="eval-summary-text">${esc(cmp.summary || '')}</p>
+    </div>`;
+  } else {
+    cmpHtml = `<div class="eval-compare first">
+      <div class="eval-compare-head"><span class="badge teal">◎ 首次测评 · 建立基线</span></div>
+      <p class="eval-summary-text">${esc(cmp.summary || '这是首次完成测评，暂无上一阶段数据可供对比。本次成绩将作为后续进步对比的基线。')}</p>
+    </div>`;
+  }
+  const weakHtml = weak.length
+    ? `<div class="eval-weak"><div class="label">知识薄弱点 / 需要加强的章节</div><div class="eval-weak-list">${weak.slice(0, 8).map((c) => {
+        const acc = c.objective_accuracy === null || c.objective_accuracy === undefined ? '—' : `${fmtScore(c.objective_accuracy)}%`;
+        const reasons = [];
+        if (Number(c.objective_wrong) > 0) reasons.push(`错/未答 ${c.objective_wrong}`);
+        if (Number(c.unanswered) > 0) reasons.push(`未作答 ${c.unanswered}`);
+        if (Number(c.subjective_pending) > 0) reasons.push(`主观待自评 ${c.subjective_pending}`);
+        return `<span class="badge orange">${esc(c.chapter_name || '未分类')} · 客观正确率 ${acc}${reasons.length ? ` · ${reasons.join(' / ')}` : ''}</span>`;
+      }).join('')}</div></div>`
+    : `<div class="eval-weak"><div class="label">知识薄弱点 / 需要加强的章节</div><div class="small muted">本次客观题没有发现明显薄弱章节${snap.weak_items?.length ? '，但仍有少量待加强条目。' : '，继续巩固即可。'}</div></div>`;
+  const routeMeta = (meta.route_name || meta.model)
+    ? `<span>模型：${esc(meta.route_name || '')}${meta.model ? ` · ${esc(meta.model)}` : ''}</span>` : '';
+  const latencyMeta = meta.latency_ms !== undefined && meta.latency_ms !== null
+    ? `<span>生成耗时 ${fmtDuration(Math.max(1, Math.round(Number(meta.latency_ms) / 1000)))}</span>` : '';
+  const evalAt = data.evaluation_at || ar.evaluation_at;
+  let bodyHtml;
+  if (md) bodyHtml = `<div class="eval-md md">${mdToHtml(md)}</div>`;
+  else if (busy) bodyHtml = `<div class="eval-wait"><span class="spinner" aria-hidden="true"></span><div><b>${status === 'pending' ? 'AI 正在阅读本次答题归档并生成评价…' : '正在生成 AI 评价…'}</b><div class="small muted">评价包含薄弱点、较上一阶段进步、强化建议与老师评语，通常需要数秒。生成期间可以先查看下方题目解析。</div></div></div>`;
+  else bodyHtml = `<div class="eval-empty"><div>还没有 AI 评价。提交后系统会自动基于本次归档生成，也可以点击右上角“${actionText}”。</div></div>`;
+  return `<section class="card eval-card" id="result-evaluation" data-eval-sid="${sid}" data-eval-status="${esc(status || 'empty')}">
+    <div class="eval-head">
+      <div>
+        <div class="eyebrow">AI 学习评价 · 已归档</div>
+        <h2>薄弱点诊断与阶段性反馈</h2>
+      </div>
+      <div class="btn-row" style="flex-shrink:0">
+        <span class="badge ${statusCls}">${esc(statusText)}</span>
+        <button class="btn ${status === 'done' ? 'soft' : 'primary'} sm" data-action="session-evaluate" data-id="${sid}" ${busy ? 'disabled' : ''}>${esc(actionText)}</button>
+      </div>
+    </div>
+    ${cmpHtml}
+    ${weakHtml}
+    ${bodyHtml}
+    ${error ? `<div class="eval-error"><b>AI 评价生成失败：</b>${esc(error)}<div class="tiny muted" style="margin-top:4px">交卷结果和归档不受影响；修复模型路由后点击右上角“重试生成”即可。</div></div>` : ''}
+    <div class="eval-foot">
+      ${routeMeta}${latencyMeta}${evalAt ? `<span>生成于 ${fmtDateTime(evalAt)}</span>` : ''}<span>归档于 ${fmtDateTime(ar.created_at || data.archived_at)}</span>
+    </div>
+  </section>`;
+}
+async function requestSessionEvaluation(sid, opts = {}) {
+  sid = Number(sid);
+  if (!sid || evaluationInFlight.has(sid)) return null;
+  evaluationInFlight.add(sid);
+  try {
+    const res = await api(`/api/sessions/${sid}/evaluate`, { method: 'POST', body: {} });
+    // 渲染完成态前先释放 in-flight 标记，否则“重新生成/重试”按钮会停留在禁用状态。
+    evaluationInFlight.delete(sid);
+    if (resultPageShows(sid)) renderSessionResult(res, { autoEvaluate: false });
+    if (!opts.silent) {
+      if (res.evaluation_status === 'done') toast('AI 评价已生成并归档');
+      else toast('AI 评价生成失败，可在评价区重试', 'error');
+    }
+    return res;
+  } catch (err) {
+    evaluationInFlight.delete(sid);
+    toast(err.message || 'AI 评价生成失败', 'error');
+    if (resultPageShows(sid)) {
+      try {
+        const fresh = await api(`/api/sessions/${sid}`);
+        if (resultPageShows(sid)) renderSessionResult(fresh, { autoEvaluate: false });
+      } catch (e) { /* keep current view */ }
+    }
+    return null;
+  } finally {
+    evaluationInFlight.delete(sid);
+  }
+}
+function renderSessionResult(data, options = {}) {
   setHeader('答题结果', data.title, `<a class="btn soft sm" href="#/papers">返回套卷</a><a class="btn soft sm" href="#/history">答题记录</a>`);
+  state.resultSid = Number(data.id);
   const total = Number(data.total_score || 0);
   const earned = Number(data.earned_score || 0);
   const pct = total > 0 ? Math.round(earned * 100 / total) : 0;
@@ -512,11 +644,17 @@ function renderSessionResult(data) {
           ${data.paper_id ? `<button class="btn primary sm" data-action="start-paper" data-id="${data.paper_id}">再做一次</button>` : ''}
           ${(data.mode === 'review' || data.mode === 'wrong') ? `<a class="btn soft sm" href="#/wrong">回到错题本</a>` : ''}
           <a class="btn soft sm" href="#/history">查看全部记录</a>
+          <button class="btn soft sm" data-action="scroll-eval">查看 AI 评价 ↓</button>
         </div>
       </div>
     </div>
     <p class="small muted" style="margin: 0 0 12px 4px">错题已自动进入错题本；主观题请展开下方“自主评分”填写得分与评语。</p>
-    <div class="list-stack">${questionsHtml}</div>`;
+    <div class="list-stack">${questionsHtml}</div>
+    ${renderSessionEvaluation(data)}`;
+  const evalStatus = data.evaluation_status || data.archive?.evaluation_status || '';
+  if (options.autoEvaluate !== false && evalStatus === 'pending') {
+    requestSessionEvaluation(data.id, { silent: false });
+  }
 }
 
 /* =========================================================

@@ -798,3 +798,41 @@ body.ai-dock-open .toast-root { right: 452px; }
   .ai-route-actions { width: 100%; justify-content: flex-start; }
   .ai-route-manager-head { flex-wrap: wrap; }
 }
+
+/* ---------- 考试归档 · AI 学习评价 ---------- */
+.eval-card { margin-top: 24px; padding: 22px 24px 18px; border-top: 4px solid var(--teal); background: linear-gradient(180deg, #fffdf8, #fbf9f3); }
+.eval-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 14px; }
+.eval-head h2 { margin: 3px 0 0; font-family: var(--font-serif); font-size: 21px; color: var(--ink); }
+.eval-head .eyebrow { color: var(--teal); font-size: 11.5px; letter-spacing: .08em; font-weight: 700; }
+.eval-compare { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: #fffdf9; margin-bottom: 12px; }
+.eval-compare.up { border-color: #b8dfcf; background: linear-gradient(135deg, #f6fcf9, #fffdf8); }
+.eval-compare.down { border-color: #f0d4c8; background: linear-gradient(135deg, #fff9f6, #fffdf8); }
+.eval-compare.first { background: linear-gradient(135deg, var(--teal-soft), #fffdf8); border-color: #c5e2dd; }
+.eval-compare-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between; margin-bottom: 8px; }
+.eval-metrics { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.eval-metric { flex: 1 1 190px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 8px; border: 1px solid var(--line); border-radius: 9px; background: #fffefb; padding: 7px 10px; font-size: 12px; color: var(--muted); }
+.eval-metric span { flex: 0 0 auto; }
+.eval-metric b { color: var(--ink); font-size: 13.5px; }
+.eval-metric em { color: var(--teal); font-style: normal; font-size: 12px; font-weight: 600; }
+.eval-summary-text { margin: 4px 0 0; font-size: 12.5px; line-height: 1.7; color: var(--ink-2); }
+.eval-weak { margin: 10px 0 12px; }
+.eval-weak .label { font-size: 11.5px; font-weight: 700; color: var(--ink-2); margin-bottom: 6px; }
+.eval-weak-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.eval-weak-list .badge { white-space: normal; text-align: left; line-height: 1.5; }
+.eval-md { border-top: 1px dashed var(--line); padding-top: 12px; margin-top: 4px; font-size: 14px; line-height: 1.85; color: var(--ink-2); }
+.eval-md h3 { font-family: var(--font-serif); color: var(--teal); font-size: 17px; margin: 16px 0 6px; }
+.eval-md h3:first-child { margin-top: 0; }
+.eval-md p { margin: 0 0 8px; }
+.eval-md ul, .eval-md ol { margin: 4px 0 10px; padding-left: 22px; }
+.eval-md li { margin: 3px 0; }
+.eval-wait { display: flex; align-items: flex-start; gap: 10px; border: 1px dashed #c8b07a; border-radius: 11px; padding: 13px 14px; margin: 10px 0 4px; background: #fffcf4; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
+.eval-wait .spinner { flex: 0 0 auto; margin-top: 3px; }
+.eval-empty { border: 1px dashed var(--line); border-radius: 11px; padding: 15px 14px; margin: 10px 0 4px; background: #fffefb; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.eval-error { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid #e8bfb4; border-left: 4px solid var(--danger); border-radius: 0 9px 9px 0; background: #fff7f4; color: #9b3b2d; font-size: 12.5px; line-height: 1.65; }
+.eval-foot { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 11.5px; }
+@media (max-width: 760px) {
+  .eval-card { padding: 16px 14px 14px; }
+  .eval-head { flex-wrap: wrap; }
+  .eval-metrics { flex-direction: column; }
+  .eval-metric { flex-basis: auto; }
+}

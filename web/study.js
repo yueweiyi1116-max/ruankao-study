@@ -623,20 +623,50 @@ async function renderHistory(seq) {
   const data = await api('/api/sessions?limit=200');
   if (!isCurrent(seq)) return;
   if (!state.historyTab) state.historyTab = 'all';
+  if (!state.historyFilter) state.historyFilter = { q: '', evaluation_status: '' };
+  const filterQ = String(state.historyFilter.q || '').trim().toLowerCase();
+  const filterEval = state.historyFilter.evaluation_status || '';
   const all = data.items || [];
-  const items = all.filter((s) => state.historyTab === 'all' ? true : s.status === state.historyTab);
+  const items = all.filter((s) => {
+    if (state.historyTab !== 'all' && s.status !== state.historyTab) return false;
+    if (filterEval) {
+      if (s.status !== 'completed') return false;
+      if (filterEval === 'none') { if (s.evaluation_status) return false; }
+      else if (s.evaluation_status !== filterEval) return false;
+    }
+    if (filterQ) {
+      const hay = `${s.title || ''} ${s.mode_label || ''} ${s.paper_title || ''}`.toLowerCase();
+      if (!hay.includes(filterQ)) return false;
+    }
+    return true;
+  });
   const completed = all.filter((s) => s.status === 'completed').length;
   const inProgress = all.filter((s) => s.status === 'in_progress').length;
   setHeader('答题记录', '答题记录与成绩单', `<button class="btn soft sm" data-action="start-practice" data-count="15">开始一组练习</button>`);
   const tabs = [['all', `全部 ${all.length}`], ['completed', `已完成 ${completed}`], ['in_progress', `进行中 ${inProgress}`]]
     .map(([k, v]) => `<button class="tab ${state.historyTab === k ? 'active' : ''}" data-action="history-tab" data-tab="${k}">${v}</button>`).join('');
+  const evalOptions = [['', '全部评价状态'], ['done', 'AI 已评价'], ['pending', 'AI 生成中'], ['failed', '生成失败'], ['stale', '评分已变更 · 待更新'], ['none', '未生成评价']]
+    .map(([v, label]) => `<option value="${v}" ${filterEval === v ? 'selected' : ''}>${label}</option>`).join('');
+  const evalBadge = (s) => {
+    if (s.status !== 'completed') return '<span class="small muted">—</span>';
+    const map = {
+      done: ['AI 已评价', 'green'], pending: ['AI 生成中', 'gold'], failed: ['生成失败', 'red'],
+      stale: ['评分已变更 · 待更新', 'orange'], '': ['未生成', 'gray'],
+    };
+    const [label, cls] = map[s.evaluation_status || ''] || [s.evaluation_status, 'gray'];
+    const when = s.evaluation_at ? `评价 ${fmtDateTime(s.evaluation_at)}` : (s.archived_at ? `归档 ${fmtDateTime(s.archived_at)}` : '');
+    return `<div><span class="badge ${cls}">${escapeHtml(label)}</span>${when ? `<div class="tiny muted" style="margin-top:4px">${escapeHtml(when)}</div>` : ''}</div>`;
+  };
   const rows = items.map((s) => {
     const scoreText = (s.earned_score !== null && s.earned_score !== undefined) ? `${fmtScore(s.earned_score)} / ${fmtScore(s.total_score)}` : '—';
     const acc = s.accuracy === null || s.accuracy === undefined ? '—' : `${s.accuracy}%`;
     const elapsed = s.time_spent_seconds || s.elapsed_seconds || 0;
+    const missingEval = s.status === 'completed' && ['', 'failed', 'stale'].includes(s.evaluation_status || '');
+    const evalBtn = missingEval
+      ? `<button class="btn soft sm" data-action="history-evaluate" data-id="${s.id}">${s.evaluation_status === 'failed' ? '重试评价' : s.evaluation_status === 'stale' ? '更新评价' : '生成评价'}</button>` : '';
     const actions = s.status === 'in_progress'
       ? `<a class="btn primary sm" href="#/session/${s.id}">继续答题</a><button class="btn danger sm" data-action="delete-session" data-id="${s.id}">删除</button>`
-      : `<a class="btn soft sm" href="#/session/${s.id}">查看结果</a><button class="btn danger sm" data-action="delete-session" data-id="${s.id}">删除</button>`;
+      : `<a class="btn soft sm" href="#/session/${s.id}">查看结果</a>${evalBtn}<button class="btn danger sm" data-action="delete-session" data-id="${s.id}">删除</button>`;
     return `<tr>
       <td class="nowrap">${fmtDateTime(s.started_at)}</td>
       <td><b>${esc(s.title || '未命名')}</b><div class="tiny muted">${esc(s.mode_label || '')}${s.paper_title ? ` · ${esc(s.paper_title)}` : ''}</div></td>
@@ -644,16 +674,23 @@ async function renderHistory(seq) {
       <td class="nowrap">${escapeHtml(scoreText)}</td>
       <td class="${accuracyClass(s.accuracy)}">${escapeHtml(acc)}</td>
       <td class="nowrap">${fmtDuration(elapsed)}</td>
+      <td>${evalBadge(s)}</td>
       <td><div class="btn-row">${actions}</div></td>
     </tr>`;
   }).join('');
   viewEl().innerHTML = `
     <div class="tabs">${tabs}</div>
+    <form id="history-filter-form" class="filter-bar">
+      <input class="input" id="history-q" value="${esc(state.historyFilter.q || '')}" placeholder="搜索试卷标题、套卷或模式…">
+      <select class="select" id="history-eval">${evalOptions}</select>
+      <button class="btn primary sm" type="submit">查询</button>
+      <button class="btn ghost sm" type="button" data-action="history-reset-filter">重置</button>
+    </form>
     ${items.length ? `<div class="table-wrap"><table class="table">
-      <thead><tr><th>开始时间</th><th>试卷 / 模式</th><th>状态</th><th>得分</th><th>客观正确率</th><th>用时</th><th>操作</th></tr></thead>
+      <thead><tr><th>开始时间</th><th>试卷 / 模式</th><th>状态</th><th>得分</th><th>客观正确率</th><th>用时</th><th>AI 评价 / 归档</th><th>操作</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table></div>` : `<div class="card card-pad"><div class="empty"><div class="empty-mark">∅</div>还没有${state.historyTab === 'all' ? '' : '符合条件的'}答题记录。<div style="margin-top:12px"><button class="btn primary sm" data-action="start-practice" data-count="15">开始一组练习</button></div></div></div>`}
-    <p class="small muted" style="margin-top:14px">每次答题的作答、得分与主观题自评都会保存在本地数据库。点击“查看结果”可以回顾题目并调整自评分。</p>`;
+    </table></div>` : `<div class="card card-pad"><div class="empty"><div class="empty-mark">∅</div>还没有${state.historyTab === 'all' && !filterQ && !filterEval ? '' : '符合条件的'}答题记录。<div style="margin-top:12px"><button class="btn primary sm" data-action="start-practice" data-count="15">开始一组练习</button></div></div></div>`}
+    <p class="small muted" style="margin-top:14px">每次交卷都会归档成绩、题目作答快照与 AI 评价；可按标题和评价状态查询，点击“查看结果”回看评价并调整自评分（改分会标记评价待更新）。</p>`;
 }
 function escapeHtml(s) { return esc(s); }
 async function deleteSession(id) {
@@ -850,6 +887,13 @@ async function submitGradeForm(form) {
     refreshWrongBadge();
   } catch (err) { toast(err.message, 'error'); }
 }
+async function submitHistoryFilterForm(form) {
+  state.historyFilter = {
+    q: String($('#history-q')?.value || '').trim(),
+    evaluation_status: String($('#history-eval')?.value || ''),
+  };
+  await resolveRoute();
+}
 async function openWrongEditByQid(qid) {
   try {
     const data = await api('/api/wrong-book');
@@ -986,6 +1030,42 @@ async function handleAction(action, el) {
     }
     case 'delete-task': await deleteTask(Number(el.dataset.id)); break;
     case 'history-tab': state.historyTab = el.dataset.tab || 'all'; await resolveRoute(); break;
+    case 'history-reset-filter': {
+      state.historyFilter = { q: '', evaluation_status: '' };
+      await resolveRoute();
+      break;
+    }
+    case 'history-evaluate': {
+      const sid = Number(el.dataset.id);
+      const old = el.textContent;
+      el.disabled = true;
+      el.textContent = '生成中…';
+      try {
+        await requestSessionEvaluation(sid, { silent: true });
+        toast('当前评价状态已刷新，详情可点击“查看结果”');
+        await resolveRoute();
+      } finally {
+        if (el.isConnected) { el.disabled = false; el.textContent = old; }
+      }
+      break;
+    }
+    case 'session-evaluate': {
+      const sid = Number(el.dataset.id);
+      const old = el.textContent;
+      el.disabled = true;
+      el.textContent = '生成中…';
+      try {
+        await requestSessionEvaluation(sid, { silent: false });
+      } finally {
+        if (el.isConnected) { el.disabled = false; el.textContent = old; }
+      }
+      break;
+    }
+    case 'scroll-eval': {
+      const card = document.querySelector('#result-evaluation');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      break;
+    }
     case 'delete-session': await deleteSession(Number(el.dataset.id)); break;
     case 'backup-db': await backupDatabase(); break;
     case 'open-bundle-import': openBundleImport(); break;
@@ -1014,6 +1094,7 @@ async function handleSubmit(e) {
     else if (id === 'ai-settings-form') await submitAiSettingsForm(form);
     else if (id === 'ai-route-form') await submitAiRouteForm(form);
     else if (id === 'bundle-form') await submitBundleForm(form);
+    else if (id === 'history-filter-form') await submitHistoryFilterForm(form);
   } catch (err) {
     toast(err.message || String(err), 'error');
   }

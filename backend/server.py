@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import ai as ai_svc
+from . import evaluation as evaluation_svc
 from . import retrieval as retrieval_svc
 from . import services as svc
 from .config import APP_NAME, APP_VERSION, DEFAULT_HOST, DEFAULT_PORT, WEB_DIR
@@ -148,6 +149,20 @@ def route_api(method: str, path: str, query: dict[str, str], body: Any, conn) ->
                     return 200, svc.grade_attempt(conn, sid, body if isinstance(body, dict) else {}), None
                 if rest[1] == "submit" and method == "POST":
                     return 200, svc.submit_session(conn, sid), None
+                if rest[1] == "evaluate" and method == "POST":
+                    # 评价生成可能调用较慢的模型，但交卷本身已经先落库归档；
+                    # 这里同步返回生成结果，失败会记录在 archive.evaluation_error 中。
+                    return 200, evaluation_svc.generate_evaluation(conn, sid), None
+
+    # ---------- 考试归档查询 ----------
+    if head == "archives":
+        if method == "GET" and not rest:
+            return 200, svc.list_archives(conn, query), None
+        if rest and rest[0].isdigit() and method == "GET":
+            ar = svc._archive_row(conn, _int(rest[0]))
+            if not ar:
+                raise svc.ApiError("考试归档不存在", 404)
+            return 200, svc._archive_dict(ar), None
 
     # ---------- 错题本 ----------
     if head == "wrong-book":
