@@ -109,12 +109,14 @@ function bindChapterNoteToggles() {
   $$('.chapter-note-check', viewEl()).forEach((cb) => cb.addEventListener('change', async () => {
     const cid = Number(cb.dataset.chapterId);
     const completed = cb.checked;
+    const beforeToday = completed ? await snapshotTodayTasks() : null;
     cb.disabled = true;
     try {
       await api(`/api/chapters/${cid}/notes`, { method: 'PUT', body: { completed } });
       const ch = (state.chapters || []).find((c) => Number(c.id) === cid);
       if (ch) ch.notes_completed = completed;
       toast(completed ? '已标记该章笔记完成' : '已取消该章笔记完成');
+      if (beforeToday) await notifyNewlyCompletedTodayTasks(beforeToday);
       await resolveRoute();
     } catch (err) {
       cb.checked = !completed;
@@ -813,12 +815,28 @@ async function submitTaskForm(form) {
     phase_id: phaseVal ? Number(phaseVal) : null,
   };
   if (taskId && $('#task-status')) payload.status = $('#task-status').value;
+  let becameCompleted = false;
   try {
-    if (taskId) await api(`/api/tasks/${taskId}`, { method: 'PUT', body: payload });
-    else await api(`/api/plans/${planId}/tasks`, { method: 'POST', body: payload });
+    if (taskId && payload.status === 'completed') {
+      try {
+        const beforeTask = await api(`/api/tasks/${taskId}`);
+        becameCompleted = beforeTask.completed !== true;
+      } catch (err) { /* 忽略预读失败，不阻塞保存 */ }
+    }
+    if (taskId) {
+      await api(`/api/tasks/${taskId}`, { method: 'PUT', body: payload });
+      if (becameCompleted) {
+        try {
+          const updatedTask = await api(`/api/tasks/${taskId}`);
+          await announceTaskCompleted(updatedTask);
+        } catch (err) { /* 忽略庆祝提示失败 */ }
+      }
+    } else {
+      await api(`/api/plans/${planId}/tasks`, { method: 'POST', body: payload });
+    }
     if (payload.phase_id) state.openPhases.add(Number(payload.phase_id));
     closeModal(true);
-    toast(taskId ? '任务已更新' : '任务已添加');
+    if (!becameCompleted) toast(taskId ? '任务已更新' : '任务已添加');
     await resolveRoute();
   } catch (err) { toast(err.message, 'error'); }
 }
@@ -834,8 +852,9 @@ async function toggleTask(el) {
   const id = Number(el.dataset.taskId);
   const currentlyDone = el.dataset.completed === '1';
   try {
-    await api(`/api/tasks/${id}`, { method: 'PUT', body: { completed: !currentlyDone } });
-    toast(currentlyDone ? '任务已恢复为待完成' : '任务已完成');
+    const task = await api(`/api/tasks/${id}`, { method: 'PUT', body: { completed: !currentlyDone } });
+    if (currentlyDone) toast('任务已恢复为待完成');
+    else await announceTaskCompleted(task);
     await resolveRoute();
   } catch (err) {
     el.checked = currentlyDone;
@@ -1396,6 +1415,7 @@ async function handleAction(action, el) {
         await api(`/api/wrong-book/${qid}`, { method: 'DELETE' });
         state.wrongDecisions[wrongDecisionKey(sid, qid)] = 'removed';
         refreshWrongDecisionBox(sid, qid);
+        refreshWrongBulkBox(sid);
         toast('已从错题本移除');
         refreshWrongBadge();
       } finally {
@@ -1408,7 +1428,36 @@ async function handleAction(action, el) {
       const qid = Number(el.dataset.qid);
       state.wrongDecisions[wrongDecisionKey(sid, qid)] = 'kept';
       refreshWrongDecisionBox(sid, qid);
+      refreshWrongBulkBox(sid);
       toast('已保留在错题本');
+      break;
+    }
+    case 'result-wrong-remove-correct': {
+      const sid = Number(el.dataset.sid);
+      const targets = bulkWrongTargets(sid);
+      if (!targets.length) { refreshWrongBulkBox(sid); break; }
+      const ok = await uiConfirm(
+        `确定把本次答对的 ${targets.length} 题全部移出错题本吗？题目和答题记录会保留，之后仍可重新加入。`,
+        { title: '批量移出错题本', okText: `全部移出（${targets.length} 题）`, cancelText: '暂不移出' }
+      );
+      if (!ok) break;
+      const old = el.textContent;
+      el.disabled = true;
+      el.textContent = '移除中…';
+      try {
+        const res = await api('/api/wrong-book/remove-correct', { method: 'POST', body: { session_id: sid } });
+        for (const q of targets) {
+          state.wrongDecisions[wrongDecisionKey(sid, q.id)] = 'removed';
+          refreshWrongDecisionBox(sid, q.id);
+        }
+        refreshWrongBulkBox(sid);
+        toast(`已把 ${res.removed ?? targets.length} 道答对的错题移出错题本`);
+        refreshWrongBadge();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        if (el.isConnected) { el.disabled = false; el.textContent = old; }
+      }
       break;
     }
     case 'new-knowledge': openKnowledgeForm(); break;

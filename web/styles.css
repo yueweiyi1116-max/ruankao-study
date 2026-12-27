@@ -511,6 +511,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--teal); }
 .toast { pointer-events: auto; background: #173c38; color: #fbf4e3; border-radius: 11px; padding: 10px 15px; font-size: 13px; box-shadow: 0 12px 30px rgba(10,30,28,.28); max-width: 380px; animation: toastIn .2s ease; border: 1px solid rgba(255,255,255,.1); }
 .toast.error { background: #6f2f28; }
 .toast.warn { background: #6e5620; }
+.toast.celebrate { background: linear-gradient(135deg, #155e57, #20786f); color: #fff8e7; border-color: rgba(255,255,255,.28); box-shadow: 0 14px 34px rgba(10,45,40,.34); font-size: 13.5px; line-height: 1.7; max-width: 420px; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* ---------- Markdown 阅读 ---------- */
@@ -977,8 +978,18 @@ body.ai-dock-open .toast-root { right: calc(var(--ai-dock-width, 410px) + 42px);
 .wrong-decision-box.is-kept { border-color: #c8d8cd; background: #f1f8f3; }
 .wrong-decision-box.is-removed { border-color: var(--line); background: #f6f3ed; color: var(--muted); justify-content: flex-start; }
 .wrong-decision-text { flex: 1; min-width: 180px; }
+.today-celebration { display: flex; gap: 12px; align-items: flex-start; margin: 2px 0 4px; padding: 12px 14px; border: 1px solid #c8dccf; border-radius: 12px; background: linear-gradient(135deg, #eef8f1, #fbf4e3); color: var(--ink-2); font-size: 12.5px; line-height: 1.75; }
+.today-celebration strong { display: block; color: var(--teal); font-size: 13.5px; margin-bottom: 2px; }
+.today-celebration-mark { flex: 0 0 28px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--teal); color: #fff8e7; font-weight: 800; }
+.wrong-bulk-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin: 0 0 12px; padding: 12px 14px; border: 1px solid #bfd8cb; border-radius: 12px; background: linear-gradient(135deg, #f4faf7, #fffdf8); }
+.wrong-bulk-box.is-done { border-color: var(--line); background: #f6f3ed; }
+.wrong-bulk-main { flex: 1; min-width: 220px; }
+.wrong-bulk-main strong { display: block; font-size: 13px; color: var(--ink); margin-bottom: 2px; }
+.wrong-bulk-main span { display: block; font-size: 12px; line-height: 1.65; color: var(--muted); }
 
 @media (max-width: 760px) {
   .kp-nav .btn, .wrong-nav .btn { padding: 5px 8px; }
   .wrong-viewer-stem { font-size: 15.5px; }
+  .wrong-bulk-box { align-items: stretch; }
+  .wrong-bulk-box .btn { width: 100%; }
 }

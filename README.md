@@ -44,10 +44,10 @@ python run.py --no-import        # 启动时不扫描 Markdown
 
 | 模块 | 能做什么 |
 |---|---|
-| 备考概览 | 距考试天数、题目/正确率/错题/知识点统计、今日任务、近 14 天学习记录、章节掌握情况 |
+| 备考概览 | 距考试天数、题目/正确率/错题/知识点统计、今日任务、近 14 天学习记录、章节掌握情况；今日任务全部完成时显示鼓励横幅，任务完成时弹出鼓励提示 |
 | 套卷测验 | 18 套日测/周测/摸底/真题精选；另可随机练 15 题或自选题库范围组成练习 |
 | 题库管理 | 搜索筛选题库；新增、编辑、删除题目；维护解析、难度、章节、标签、分值 |
-| 错题本 | 答错自动收录；按复习阶段/到期时间复习（到期按本地自然日计算，“今日到期”包含当天尚未到具体时刻的待复习题）；记录错因笔记；详情弹窗内可直接切换上一题/下一题；答对后可在结果页选择移出错题本或继续保留；标记已掌握/移除；支持从首页/今日任务“错题回炉”快速链接直达今日到期列表，并可一键开始今日到期复习 |
+| 错题本 | 答错自动收录；按复习阶段/到期时间复习（到期按本地自然日计算，“今日到期”包含当天尚未到具体时刻的待复习题）；记录错因笔记；详情弹窗内可直接切换上一题/下一题；答对后可在结果页选择移出错题本或继续保留，也可把本次所有答对题一键全部移出；标记已掌握/移除；支持从首页/今日任务“错题回炉”快速链接直达今日到期列表，并可一键开始今日到期复习 |
 | 知识点 | 按章节筛选、阅读全文、更新掌握状态（未学/学习中/已掌握）；详情弹窗内可直接切换上一条/下一条知识点；支持从今日任务的学习笔记分组链接进入，按计划章节顺序归并整组知识点并在组内连续切换；可新增、编辑、删除自定义知识点 |
 | 学习资料 | 查看学习笔记、计划、周总结、测试卷等 Markdown 文档；支持筛选、编辑、删除、恢复同步 |
 | 学习计划 | 四阶段计划与任务；每个任务可配置完成规则（章节笔记完成、章节练习/试卷测试达标、笔记+测试组合、手动确认），按日期/状态筛选；今日任务与计划页展示任务概述、完成条件、进度条、达标情况及“学习笔记分组/去章节练习/开始测试/详情与备注”入口；关联多章的笔记任务会把各章笔记归入同一分组链接；章节笔记由用户自主勾选，测试由交卷成绩自动判定，两者共同驱动任务自动勾选/取消与阶段、计划门禁完成/回退；任务详情支持保存学习备注，但备注不会替代完成条件 |
@@ -60,6 +60,8 @@ python run.py --no-import        # 启动时不扫描 Markdown
 - 客观单选即时判分，答错自动进错题本；支持先标记/暂存作答再提交，结果页可展开逐题解析。
 - 主观题（简答、案例、论文等）在结果页展开「自主评分 / 改分」，填写得分与评语；自评分会计入记录得分并回写数据库。
 - 错题回顾：错题本支持「待复习 / 今日到期 / 已掌握 / 全部」；到期复习会话只包含自然日到期的待复习题。首页与今日任务中的「错题回炉」会显示当前到期题数，并链接到 `#/wrong?tab=due`；错题本头部提供「开始今日到期复习（N）」。相关接口：`GET /api/wrong-book?date=YYYY-MM-DD`、`GET /api/wrong-book/stats`、`GET /api/wrong-book/due?date=YYYY-MM-DD`（别名 `/due-set`）、`POST /api/sessions` 传入 `{"mode":"review","due_date":"YYYY-MM-DD","title":"今日到期错题复习"}`（不传 `due_date` 默认使用本地今天）。`next_review_at` 缺省或 `substr(next_review_at,1,10) <= 到期日` 即视为到期。
+- 错题批量移出：错题测试结果页会统计本次答对且仍在错题本中的题目，提供「把答对的 N 题全部移出」按钮；确认后调用 `POST /api/wrong-book/remove-correct`（请求体 `{"session_id": ...}`），只删除这些题在错题本中的记录，题目、作答记录与历史会话都会保留。单题级的「移出错题本 / 留在错题本」选择仍然可用，批量移出后对应单题状态会同步更新。
+- 任务完成提示：手动勾选今日任务、勾选章节笔记、交卷使任务达标或在任务详情中把任务改为已完成时，页面会弹出鼓励提示并说明完成的任务；当今日所有任务都达标后，备考概览的今日任务卡片显示「今日任务已全部完成」鼓励横幅，按钮仍可继续正常使用。
 - 所有作答、会话、自评、错题、学习计划进度和知识点掌握度都实时写入 SQLite，刷新页面不丢失。
 
 ![2026-12-27 重启版学习计划与自动判定](docs/ui-plan-restart.png)
@@ -386,6 +388,8 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 - AI 流式滚动与公式渲染测试 `.e2e/round-15-ai-scroll-math.mjs` 通过：`mdToHtml` 对行内 `$...$`（含 `2^k \ge n+k+1`、上下标、引用 `[1][4]`）与块级 `$$...$$`（分式、根号）正确渲染；完整页面与悬浮小窗流式首片均定位到回答开头而非底部，用户上滚后新分片到达及最终重绘均保持 scrollTop=0，流式分片与最终回答都不残留原始 `$`；测试后清理临时会话并恢复原始 AI 生效路由。截图见 `docs/ui-ai-scroll-math.png`、`docs/ui-ai-scroll-math-dock.png`。
 - 错题自然日到期与回炉快速入口测试 `.e2e/test-wrong-due.py` 通过（临时数据库）：错题本/统计/首页/复习会话统一按本地自然日口径；当天 23:59 的题在凌晨即计入今日到期，次日 00:00 的题不提前进入；今日到期题集与开始复习创建的会话逐题一致；全部错题练习仍包含全部待复习题；今日错题回炉任务返回 `今日到期错题集 · N 题` → `#/wrong?tab=due` 的快速链接，首页到期数与错题本一致。
 - 错题到期快速入口浏览器端到端测试 `.e2e/round-16-wrong-due.mjs` 通过：首页今日任务显示错题回炉主按钮链接（题量与到期数一致）；点击后进入 `#/wrong?tab=due`，错题本显示 `今日到期 N` 且全部题目标记“今日到期”；头部按钮为 `开始今日到期复习（N）`，点击后创建并进入题量为 N 的复习会话（如 28 题、0/28）；测试后自动删除临时会话。截图见 `docs/ui-wrong-due-task.png`、`docs/ui-wrong-due.png`。
+- 错题批量移出后端测试 `.e2e/test-wrong-bulk-remove.py` 通过（临时数据库，19 项断言）：只移出指定会话中答对且仍在错题本内的题，答错题与普通题不受影响，作答记录保留，重复调用幂等，缺失或不存在会话的参数校验正确。
+- 任务完成庆祝与错题批量移出浏览器测试 `.e2e/round-17-task-celebrate.mjs` 通过：临时今日任务勾选完成后出现全完成横幅与庆祝提示；本次错题测试中 2 道答对题可一键全部移出，确认框可取消，确认后批量区变为完成态、单题框同步更新、错题计数恢复，测试后清理临时任务、会话与合成错题。截图见 `docs/ui-today-complete.png`、`docs/ui-wrong-bulk-remove.png`、`docs/ui-wrong-bulk-done.png`。
 
 常用验证命令：
 
@@ -412,6 +416,7 @@ node .e2e\round-13-notes-group.mjs
 node .e2e\round-14-ai-stream.mjs
 node .e2e\round-15-ai-scroll-math.mjs
 node .e2e\round-16-wrong-due.mjs
+node .e2e\round-17-task-celebrate.mjs
 python .e2e\test-ai-backend.py
 python .e2e\test-ai-retrieval.py
 python .e2e\test-ai-stream.py
@@ -421,6 +426,7 @@ python .e2e\test-ai-evaluation.py
 python .e2e\test-plan-automation.py
 python .e2e\test-auto-plan-ingest.py
 python .e2e\test-wrong-due.py
+python .e2e\test-wrong-bulk-remove.py
 python .e2e\cleanup.py
 ```
 
@@ -430,5 +436,5 @@ python .e2e\cleanup.py
 - 当前题库为现有 Markdown 资料的导入结果，AI 生成的题目/原文整理标注为资料内容，不等同于官方真题原文；如发现题目或解析问题，可在题库/知识点/资料页直接编辑修正。
 - 页面服务只监听 `127.0.0.1`，不对外网开放；请勿用公网暴露方式共享。
 - AI 答疑为可选功能：API Key 仅保存在本机 SQLite，但本机数据库文件本身未加密，请妥善保管 `data/study.db` 及备份文件。使用 AI 时，提问与上下文会通过 HTTPS/HTTP 发送到你配置的服务商。
-- 测试脚本 `.e2e/test-ai-backend.py`、`.e2e/test-ai-retrieval.py`、`.e2e/test-ai-stream.py`、`.e2e/test-ai-routes.py`、`.e2e/test-ai-thinking.py`、`.e2e/test-ai-evaluation.py`、`.e2e/test-plan-automation.py`、`.e2e/test-auto-plan-ingest.py`、`.e2e/test-wrong-due.py`、`.e2e/round-03-ai.mjs` 至 `.e2e/round-06-evaluation.mjs`、`.e2e/round-14-ai-stream.mjs` 及 `.e2e/round-15-ai-scroll-math.mjs` 使用本地模拟服务或临时数据库，不需要真实 API Key；其中 `round-14-ai-stream.mjs` 与 `round-15-ai-scroll-math.mjs` 会临时切换 AI 路由并在结束后恢复原生效路由。`.e2e/round-07-dock-resize.mjs`、`.e2e/round-08-dock-move.mjs` 只读取本地页面与服务健康接口，不修改题库或设置。`round-10-plan-progress.mjs` 通过运行中的本机服务创建临时计划/任务/测试会话并在结束后清理，执行时会短暂修改第 4 章笔记完成状态再恢复；`round-12-plan-restart.mjs` 会短暂修改第 1 章笔记完成状态、创建并清理临时错题/会话；`round-13-notes-group.mjs` 会临时创建一个今日计划/多章节任务并在结束后删除，执行时今日任务会短暂变为 3 项；`round-16-wrong-due.mjs` 会从首页点击错题回炉快速链接并在错题本创建一份今日到期复习会话，结束后删除；请避免与其他用户操作同时运行。浏览器测试会自动恢复 AI 生效路由与设置并清理测试路由、测试会话。`round-05-routes.mjs` 使用独立的 Edge 调试端口与 profile，并在清理时通过 `taskkill /T` 关闭整个测试浏览器进程树。
+- 测试脚本 `.e2e/test-ai-backend.py`、`.e2e/test-ai-retrieval.py`、`.e2e/test-ai-stream.py`、`.e2e/test-ai-routes.py`、`.e2e/test-ai-thinking.py`、`.e2e/test-ai-evaluation.py`、`.e2e/test-plan-automation.py`、`.e2e/test-auto-plan-ingest.py`、`.e2e/test-wrong-due.py`、`.e2e/test-wrong-bulk-remove.py`、`.e2e/round-03-ai.mjs` 至 `.e2e/round-06-evaluation.mjs`、`.e2e/round-14-ai-stream.mjs` 及 `.e2e/round-15-ai-scroll-math.mjs` 使用本地模拟服务或临时数据库，不需要真实 API Key；其中 `round-14-ai-stream.mjs` 与 `round-15-ai-scroll-math.mjs` 会临时切换 AI 路由并在结束后恢复原生效路由。`.e2e/round-07-dock-resize.mjs`、`.e2e/round-08-dock-move.mjs` 只读取本地页面与服务健康接口，不修改题库或设置。`round-10-plan-progress.mjs` 通过运行中的本机服务创建临时计划/任务/测试会话并在结束后清理，执行时会短暂修改第 4 章笔记完成状态再恢复；`round-12-plan-restart.mjs` 会短暂修改第 1 章笔记完成状态、创建并清理临时错题/会话；`round-13-notes-group.mjs` 会临时创建一个今日计划/多章节任务并在结束后删除，执行时今日任务会短暂变为 3 项；`round-16-wrong-due.mjs` 会从首页点击错题回炉快速链接并在错题本创建一份今日到期复习会话，结束后删除；`round-17-task-celebrate.mjs` 会临时新增并删除一个今日手动任务、创建并清理一份临时错题测试会话与合成错题，结束后恢复今日任务与错题本计数；请避免与其他用户操作同时运行。浏览器测试会自动恢复 AI 生效路由与设置并清理测试路由、测试会话。`round-05-routes.mjs` 使用独立的 Edge 调试端口与 profile，并在清理时通过 `taskkill /T` 关闭整个测试浏览器进程树。
 - 若修改了 `backend/server.py` 等后端代码，需要重启 `python run.py` 才会生效；仅修改前端静态文件刷新页面即可。

@@ -1511,6 +1511,29 @@ def delete_wrong_book(conn: sqlite3.Connection, qid: int) -> dict[str, Any]:
     return {"ok": True}
 
 
+def remove_correct_wrong_book(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
+    """把指定答题会话中答对且仍在错题本里的题目批量移出错题本。"""
+    sid = _safe_int(data.get("session_id"))
+    if not sid:
+        raise ApiError("缺少 session_id")
+    session = _session_row(conn, sid)
+    if not session:
+        raise ApiError("答题记录不存在", 404)
+    rows = conn.execute(
+        "SELECT DISTINCT a.question_id FROM attempts a "
+        "JOIN session_questions sq ON sq.session_id=a.session_id AND sq.question_id=a.question_id "
+        "JOIN wrong_book w ON w.question_id=a.question_id "
+        "WHERE a.session_id=? AND a.is_correct=1",
+        (sid,),
+    ).fetchall()
+    qids = sorted({int(r["question_id"]) for r in rows})
+    if qids:
+        marks = ",".join("?" for _ in qids)
+        conn.execute(f"DELETE FROM wrong_book WHERE question_id IN ({marks})", qids)
+        conn.commit()
+    return {"ok": True, "removed": len(qids), "removed_question_ids": qids}
+
+
 # ---------- 计划 ----------
 
 def _clamp_float(value: Any, low: float, high: float, default: float) -> float:

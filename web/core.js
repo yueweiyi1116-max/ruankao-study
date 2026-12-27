@@ -154,11 +154,63 @@ function toast(msg, type = 'ok', ms = 3200) {
   const root = $('#toastRoot');
   if (!root) return;
   const el = document.createElement('div');
-  el.className = `toast ${type === 'error' ? 'error' : type === 'warn' ? 'warn' : ''}`;
+  el.className = `toast ${type === 'error' ? 'error' : type === 'warn' ? 'warn' : type === 'celebrate' ? 'celebrate' : ''}`;
   el.textContent = msg;
   root.appendChild(el);
   setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateY(6px)'; el.style.transition = 'all .2s ease'; }, ms);
   setTimeout(() => el.remove(), ms + 260);
+}
+
+/* ---------- 今日任务完成的提示与鼓励 ---------- */
+function taskCelebrationText(newly, tasks) {
+  if (!newly || !newly.length) return '';
+  const total = tasks.length;
+  const done = tasks.filter((t) => t.completed).length;
+  const allDone = total > 0 && done >= total;
+  if (allDone) {
+    return `🎉 今日任务已全部完成（${done}/${total}）！你今天的坚持超棒，每一步都算数。好好休息，明天继续稳稳向前！`;
+  }
+  if (newly.length === 1) {
+    const title = newly[0].title ? `「${newly[0].title}」` : '';
+    return `✅ 当前任务${title}已完成！做得很好，节奏很稳，继续加油，上岸又近了一步！`;
+  }
+  return `✅ 又完成 ${newly.length} 项任务！每一小步都在积累，保持这份专注和坚持，继续稳稳向前！`;
+}
+function celebrateTasks(newly, tasks) {
+  const text = taskCelebrationText(newly, tasks);
+  if (text) toast(text, 'celebrate', 6200);
+}
+async function snapshotTodayTasks() {
+  try {
+    const dash = await api('/api/dashboard');
+    const tasks = Array.isArray(dash.today_tasks) ? dash.today_tasks : [];
+    return { ids: new Set(tasks.filter((t) => t.completed).map((t) => Number(t.id))) };
+  } catch (err) {
+    return null;
+  }
+}
+async function notifyNewlyCompletedTodayTasks(before) {
+  if (!before) return;
+  try {
+    const dash = await api('/api/dashboard');
+    const tasks = Array.isArray(dash.today_tasks) ? dash.today_tasks : [];
+    const newly = tasks.filter((t) => t.completed && !before.ids.has(Number(t.id)));
+    celebrateTasks(newly, tasks);
+  } catch (err) { /* 庆祝提示不影响主流程 */ }
+}
+async function announceTaskCompleted(task) {
+  if (!task) return;
+  let tasks = [];
+  try {
+    const dash = await api('/api/dashboard');
+    tasks = Array.isArray(dash.today_tasks) ? dash.today_tasks : [];
+  } catch (err) { /* 离线时仍给出完成鼓励 */ }
+  const todayTask = tasks.find((t) => Number(t.id) === Number(task.id));
+  if (todayTask) {
+    celebrateTasks([todayTask], tasks);
+  } else {
+    toast(`✅ 当前任务「${task.title || ''}」已完成！补上这一项很棒，继续保持这份坚持，稳稳向前！`, 'celebrate', 5800);
+  }
 }
 
 /* ---------- Modal ---------- */
@@ -670,9 +722,21 @@ async function renderDashboard(seq) {
 
   setHeader('备考概览', `${greet}，稳步向前`, `<button class="btn soft sm" data-action="sync-import">同步资料</button><button class="btn primary sm" data-action="start-practice" data-count="15">随机练 15 题</button>`);
 
-  const todayTasksHtml = (dash.today_tasks || []).length
-    ? dash.today_tasks.map((t) => dashboardTaskHtml(t)).join('')
+  const todayTasks = dash.today_tasks || [];
+  const todayDone = todayTasks.filter((t) => t.completed).length;
+  const todayAllDone = todayTasks.length > 0 && todayDone === todayTasks.length;
+  const todayTasksHtml = todayTasks.length
+    ? todayTasks.map((t) => dashboardTaskHtml(t)).join('')
     : `<div class="empty" style="padding:24px 10px">今日没有待办任务。<br><a href="#/plans" style="color:var(--teal);font-weight:600">去学习计划里添加一条</a>，或者直接开始一组练习。</div>`;
+  const todayCelebrationHtml = todayAllDone
+    ? `<div class="today-celebration" data-today-celebration="1">
+        <div class="today-celebration-mark">✓</div>
+        <div>
+          <strong>今日任务已全部完成，太棒了！</strong>
+          <div>${todayDone}/${todayTasks.length} 项任务全部达标。认真完成的每一天都算数，给自己一点掌声；只要保持这份节奏，考试也会越来越有把握。</div>
+        </div>
+      </div>`
+    : '';
 
   const upcomingHtml = (dash.upcoming_tasks || []).length ? `
     <div class="card card-pad" style="margin-top:14px">
@@ -748,7 +812,8 @@ async function renderDashboard(seq) {
     <div class="dash-grid">
       <div>
         <div class="card card-pad">
-          <div class="section-title" style="margin:0 0 6px"><h2>今日任务</h2><span class="sub">${todayISO()} · 完成 ${dash.today_tasks.filter((t) => t.completed).length}/${dash.today_tasks.length}</span></div>
+          <div class="section-title" style="margin:0 0 6px"><h2>今日任务</h2><span class="sub">${todayISO()} · 完成 ${todayDone}/${todayTasks.length}${todayAllDone ? ' · 全部完成' : ''}</span></div>
+          ${todayCelebrationHtml}
           ${todayTasksHtml}
           <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <div class="progress" style="flex:1;min-width:120px"><span style="width:${planPct}%"></span></div>

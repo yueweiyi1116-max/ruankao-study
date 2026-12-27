@@ -405,10 +405,12 @@ async function submitQuiz() {
       if (!ok) return;
     }
     await flushDrafts();
+    const beforeToday = quiz.data.task_id ? await snapshotTodayTasks() : null;
     const data = await api(`/api/sessions/${quiz.sid}/submit`, { method: 'POST' });
     stopQuizTimer();
     toast('试卷已提交，已自动判分并更新错题本');
     renderSessionResult(data);
+    if (beforeToday) await notifyNewlyCompletedTodayTasks(beforeToday);
   } catch (err) {
     toast(err.message, 'error');
   } finally {
@@ -593,10 +595,36 @@ function refreshWrongDecisionBox(sid, qid) {
   const box = document.querySelector(`.wrong-decision-box[data-sid="${sid}"][data-qid="${qid}"]`);
   if (box) box.outerHTML = wrongDecisionBoxHtml(sid, qid);
 }
+function bulkWrongTargets(sid) {
+  return (state.resultQuestions || []).filter((q) =>
+    q.attempt && q.attempt.is_correct === true && q.in_wrong_book
+    && (state.wrongDecisions || {})[wrongDecisionKey(sid, q.id)] !== 'removed'
+  );
+}
+function wrongBulkBoxHtml(sid) {
+  const correctWrong = (state.resultQuestions || []).filter((q) => q.attempt && q.attempt.is_correct === true && q.in_wrong_book);
+  if (!correctWrong.length) return '';
+  const targets = bulkWrongTargets(sid);
+  if (!targets.length) {
+    return `<div class="wrong-bulk-box is-done" data-wrong-bulk data-sid="${sid}">
+      <div class="wrong-bulk-main"><strong>已全部移出错题本</strong><span>本次答对的 ${correctWrong.length} 道错题已移出；题目和答题记录仍会保留，需要时可以重新加入。</span></div>
+    </div>`;
+  }
+  return `<div class="wrong-bulk-box" data-wrong-bulk data-sid="${sid}">
+    <div class="wrong-bulk-main"><strong>答对的错题可一键移出</strong><span>本次有 ${targets.length} 道答对的题仍在错题本中。确认已经掌握后，可以把它们全部移出；题目和答题记录会保留。</span></div>
+    <button type="button" class="btn primary sm" data-action="result-wrong-remove-correct" data-sid="${sid}">把答对的 ${targets.length} 题全部移出</button>
+  </div>`;
+}
+function refreshWrongBulkBox(sid) {
+  const box = document.querySelector(`.wrong-bulk-box[data-sid="${sid}"]`);
+  if (box) box.outerHTML = wrongBulkBoxHtml(sid);
+}
 function renderSessionResult(data, options = {}) {
   const fromWrong = state.sessionFrom === 'wrong' || data.mode === 'review' || data.mode === 'wrong';
   setHeader('答题结果', data.title, `${fromWrong ? '<a class="btn soft sm" href="#/wrong">回到错题本</a>' : ''}<a class="btn soft sm" href="#/papers">返回套卷</a><a class="btn soft sm" href="#/history">答题记录</a>`);
   state.resultSid = Number(data.id);
+  state.resultQuestions = data.questions || [];
+  const sid = Number(data.id);
   const total = Number(data.total_score || 0);
   const earned = Number(data.earned_score || 0);
   const pct = total > 0 ? Math.round(earned * 100 / total) : 0;
@@ -639,7 +667,7 @@ function renderSessionResult(data, options = {}) {
       <div class="answer-block"><span class="label">你的答案：</span>${esc(userText)}</div>
       <div class="answer-block"><span class="label">参考答案：</span>${esc(correctText)}</div>
       ${q.explanation ? `<div class="q-explain" style="margin-top:10px"><strong>解析：</strong>${esc(q.explanation)}</div>` : ''}
-      ${canRemoveWrong ? wrongDecisionBoxHtml(Number(data.id), q.id) : ''}
+      ${canRemoveWrong ? wrongDecisionBoxHtml(sid, q.id) : ''}
       <details class="self-grade" ${isShort && (!att || att.self_score === null || att.self_score === undefined) ? 'open' : ''}>
         <summary>自主评分 / 改分（当前 ${fmtScore(att?.self_score ?? att?.score ?? 0)} / ${fmtScore(maxScore)} 分）</summary>
         <form class="grade-form" data-sid="${data.id}" data-qid="${q.id}">
@@ -680,7 +708,8 @@ function renderSessionResult(data, options = {}) {
         </div>
       </div>
     </div>
-    <p class="small muted" style="margin: 0 0 12px 4px">错题已自动进入错题本；主观题请展开下方“自主评分”填写得分与评语。</p>
+    ${wrongBulkBoxHtml(sid)}
+    <p class="small muted" style="margin: 0 0 12px 4px">错题已自动进入错题本；答对的错题可在上方选择移出，主观题请展开下方“自主评分”填写得分与评语。</p>
     <div class="list-stack">${questionsHtml}</div>
     ${renderSessionEvaluation(data)}`;
   const evalStatus = data.evaluation_status || data.archive?.evaluation_status || '';

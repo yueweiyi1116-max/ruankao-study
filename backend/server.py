@@ -176,6 +176,8 @@ def route_api(method: str, path: str, query: dict[str, str], body: Any, conn) ->
             return 200, svc.get_due_wrong_set(conn, query), None
         if rest and rest[0] == "stats" and method == "GET":
             return 200, svc.get_wrong_book_stats(conn, query), None
+        if rest and rest[0] == "remove-correct" and method == "POST":
+            return 200, svc.remove_correct_wrong_book(conn, body if isinstance(body, dict) else {}), None
         if rest and rest[0].isdigit():
             qid = _int(rest[0])
             if method in {"PUT", "PATCH"}:
