@@ -190,8 +190,13 @@ def main():
         mark, conv = send(cid2, "请计算 CRC 循环冗余校验的校验码")
         payload = requests_log[mark]
         ok(conv["messages"][-1].get("sources") == [], "常规计算题未涉及教材/题目时不自动检索")
-        ok((payload.get("chat_template_kwargs") or {}).get("enable_thinking") is False,
-           "auto 常规计算题默认直接作答以保持速度")
+        ok((payload.get("chat_template_kwargs") or {}).get("enable_thinking") is not False,
+           "auto 计算题保留模型思考以保障推导严谨")
+        cid2a = new_conv()
+        mark, conv = send(cid2a, "已知 p→q 为真，判断 ¬p∨q 的真假并说明理由")
+        payload = requests_log[mark]
+        ok((payload.get("chat_template_kwargs") or {}).get("enable_thinking") is not False,
+           "auto 逻辑推理题保留模型思考")
         cid2b = new_conv()
         mark, conv = send(cid2b, "请用动态规划求解最长公共子序列问题")
         payload = requests_log[mark]
@@ -199,6 +204,12 @@ def main():
            "auto 复杂算法题保留模型思考")
         system_prompt = next((str(m.get("content", "")) for m in payload["messages"] if m.get("role") == "system"), "")
         ok("直接进入答案" in system_prompt and "你好" in system_prompt, "系统提示要求直接进入答案、不寒暄")
+        ok("阅卷与辅导专家" in system_prompt and "考试标准" in system_prompt,
+           "系统提示要求按考试标准与阅卷口径作答")
+        ok("解题步骤" in system_prompt and "校验" in system_prompt and "易错点" in system_prompt,
+           "系统提示要求计算/逻辑题给出详细步骤、校验与易错点")
+        ok("标准结论" in system_prompt and "适度展开" in system_prompt,
+           "系统提示要求概念题标准结论加适度展开")
 
         # 涉及教材/考点时检索；最多 3 条且标题去重。
         cid3 = new_conv()
