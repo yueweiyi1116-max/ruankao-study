@@ -9,6 +9,9 @@ state.aiDock = { open: false, active: null, loading: false, sending: false, erro
 let aiSelText = '';
 let aiDockBound = false;
 const AI_DOCK_STORAGE_KEY = 'study.ai.dockConv';
+const AI_DOCK_SIZE_KEY = 'study.ai.dockSize';
+const AI_DOCK_DEFAULT_SIZE = { width: 410, height: 620 };
+let aiDockResize = null;
 
 function aiContextTypeLabel(type) {
   return { knowledge: '知识点', question: '题目', wrong: '错题', document: '学习资料', none: '通用' }[type] || '通用';
@@ -735,6 +738,148 @@ function aiDockStoredId() {
   try { return Number(localStorage.getItem(AI_DOCK_STORAGE_KEY)) || 0; } catch (e) { return 0; }
 }
 
+function aiDockSizeBounds(width, height) {
+  const vw = Math.max(320, window.innerWidth || 1280);
+  const vh = Math.max(320, window.innerHeight || 800);
+  const maxWidth = Math.max(280, Math.min(900, vw - 48));
+  const maxHeight = Math.max(240, vh - 110);
+  const minWidth = Math.min(320, maxWidth);
+  const minHeight = Math.min(360, maxHeight);
+  const wantedWidth = Number.isFinite(width) ? width : AI_DOCK_DEFAULT_SIZE.width;
+  const wantedHeight = Number.isFinite(height) ? height : AI_DOCK_DEFAULT_SIZE.height;
+  return {
+    width: Math.round(Math.min(maxWidth, Math.max(minWidth, wantedWidth))),
+    height: Math.round(Math.min(maxHeight, Math.max(minHeight, wantedHeight))),
+  };
+}
+
+function aiDockSavedSize() {
+  try {
+    const raw = localStorage.getItem(AI_DOCK_SIZE_KEY);
+    if (!raw) return { ...AI_DOCK_DEFAULT_SIZE };
+    const parsed = JSON.parse(raw);
+    const width = Number(parsed && parsed.width);
+    const height = Number(parsed && parsed.height);
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return { ...AI_DOCK_DEFAULT_SIZE };
+    return { width, height };
+  } catch (e) {
+    return { ...AI_DOCK_DEFAULT_SIZE };
+  }
+}
+
+function aiDockSaveSize(size) {
+  try {
+    if (!size) localStorage.removeItem(AI_DOCK_SIZE_KEY);
+    else localStorage.setItem(AI_DOCK_SIZE_KEY, JSON.stringify({
+      width: Math.round(size.width), height: Math.round(size.height),
+    }));
+  } catch (e) { /* 忽略本地存储不可用的情况 */ }
+}
+
+function aiDockSetDisplaySize(size) {
+  const dock = $('#aiDock');
+  if (!dock) return;
+  if (window.innerWidth <= 720) {
+    dock.style.width = '';
+    dock.style.height = '';
+    document.documentElement.style.setProperty('--ai-dock-width', '');
+    return;
+  }
+  const fitted = aiDockSizeBounds(size.width, size.height);
+  dock.style.width = `${fitted.width}px`;
+  dock.style.height = `${fitted.height}px`;
+  document.documentElement.style.setProperty('--ai-dock-width', `${fitted.width}px`);
+}
+
+function aiDockApplySavedSize() {
+  aiDockSetDisplaySize(aiDockSavedSize());
+}
+
+function aiDockResetSize() {
+  aiDockSaveSize(null);
+  aiDockSetDisplaySize(AI_DOCK_DEFAULT_SIZE);
+  const handle = $('[data-ai-dock-resize]');
+  if (handle) handle.focus();
+}
+
+function aiDockStartResize(e) {
+  const target = e.target instanceof Element ? e.target : null;
+  const handle = target ? target.closest('[data-ai-dock-resize]') : null;
+  if (!handle || e.button !== 0 || window.innerWidth <= 720) return;
+  const dock = $('#aiDock');
+  if (!dock || dock.hidden) return;
+  const rect = dock.getBoundingClientRect();
+  aiDockResize = {
+    startX: e.clientX, startY: e.clientY,
+    startWidth: rect.width, startHeight: rect.height,
+    width: rect.width, height: rect.height,
+    pointerId: e.pointerId,
+  };
+  try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 忽略指针捕获失败 */ }
+  document.body.classList.add('ai-dock-resizing');
+  e.preventDefault();
+}
+
+function aiDockMoveResize(e) {
+  if (!aiDockResize) return;
+  if (aiDockResize.pointerId !== undefined && e.pointerId !== undefined
+    && e.pointerId !== aiDockResize.pointerId) return;
+  const fitted = aiDockSizeBounds(
+    aiDockResize.startWidth + (aiDockResize.startX - e.clientX),
+    aiDockResize.startHeight + (aiDockResize.startY - e.clientY),
+  );
+  aiDockResize.width = fitted.width;
+  aiDockResize.height = fitted.height;
+  const dock = $('#aiDock');
+  if (dock) {
+    dock.style.width = `${fitted.width}px`;
+    dock.style.height = `${fitted.height}px`;
+    document.documentElement.style.setProperty('--ai-dock-width', `${fitted.width}px`);
+  }
+  e.preventDefault();
+}
+
+function aiDockFinishResize(save) {
+  if (!aiDockResize) return;
+  const { width, height } = aiDockResize;
+  aiDockResize = null;
+  if (document.body) document.body.classList.remove('ai-dock-resizing');
+  if (save && Number.isFinite(width) && Number.isFinite(height)) aiDockSaveSize({ width, height });
+}
+
+function aiDockEndResize(e) {
+  if (!aiDockResize) return;
+  if (e && aiDockResize.pointerId !== undefined && e.pointerId !== undefined
+    && e.pointerId !== aiDockResize.pointerId) return;
+  aiDockFinishResize(true);
+}
+
+function aiDockKeyResize(e) {
+  const target = e.target instanceof Element ? e.target : null;
+  if (!target || !target.closest('[data-ai-dock-resize]')) return false;
+  const dock = $('#aiDock');
+  if (!dock || dock.hidden || window.innerWidth <= 720) return false;
+  if (e.key === 'Home' || e.key === '0') {
+    e.preventDefault();
+    aiDockResetSize();
+    return true;
+  }
+  const step = e.shiftKey ? 40 : 20;
+  let dx = 0;
+  let dy = 0;
+  if (e.key === 'ArrowLeft') dx = step;
+  else if (e.key === 'ArrowRight') dx = -step;
+  else if (e.key === 'ArrowUp') dy = step;
+  else if (e.key === 'ArrowDown') dy = -step;
+  else return false;
+  e.preventDefault();
+  const rect = dock.getBoundingClientRect();
+  const fitted = aiDockSizeBounds(rect.width + dx, rect.height + dy);
+  aiDockSetDisplaySize(fitted);
+  aiDockSaveSize(fitted);
+  return true;
+}
+
 function ensureAiDock() {
   if ($('#aiDock')) return;
   const holder = document.createElement('div');
@@ -752,6 +897,7 @@ function ensureAiDock() {
     aiDockBound = true;
     bindAiDockEvents();
   }
+  aiDockApplySavedSize();
 }
 
 function setAiDockVisible(open) {
@@ -766,6 +912,7 @@ function setAiDockVisible(open) {
     fab.setAttribute('aria-label', open ? '收起 AI 答疑小窗' : '打开 AI 答疑小窗');
   }
   if (!open) hideAiSelectionBubble();
+  if (open) aiDockApplySavedSize();
 }
 
 function closeAiDock() {
@@ -858,6 +1005,9 @@ function renderAiDock(opts = {}) {
   </div>` : '';
   const disabled = d.sending || d.loading ? 'disabled' : '';
   dock.innerHTML = `
+    <button type="button" class="ai-dock-resize" data-ai-dock-resize title="拖动调整大小；双击恢复默认；方向键可微调" aria-label="调整 AI 小窗大小">
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M1 11 11 1M1 6 6 1M6 11 11 6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
     <div class="ai-dock-head">
       <div class="ai-dock-heading">
         <div class="ai-dock-title"><span class="ai-dock-mark">AI</span><span>${esc(active && active.title ? active.title : 'AI 答疑')}</span></div>
@@ -1097,7 +1247,24 @@ function bindAiDockEvents() {
   });
 
   window.addEventListener('scroll', hideAiSelectionBubble, true);
-  window.addEventListener('resize', hideAiSelectionBubble);
+  window.addEventListener('resize', () => {
+    hideAiSelectionBubble();
+    aiDockApplySavedSize();
+  });
+  window.addEventListener('blur', () => aiDockFinishResize(true));
+
+  document.addEventListener('pointerdown', aiDockStartResize);
+  document.addEventListener('pointermove', aiDockMoveResize);
+  document.addEventListener('pointerup', aiDockEndResize);
+  document.addEventListener('pointercancel', aiDockEndResize);
+
+  document.addEventListener('dblclick', (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target || !target.closest('[data-ai-dock-resize]')) return;
+    e.preventDefault();
+    aiDockResetSize();
+    toast('已恢复默认窗口大小', 'ok', 1600);
+  });
 
   document.addEventListener('input', (e) => {
     const target = e.target;
@@ -1106,6 +1273,7 @@ function bindAiDockEvents() {
 
   document.addEventListener('keydown', (e) => {
     const target = e.target;
+    if (aiDockKeyResize(e)) return;
     if (target && target.id === 'aiDockInput' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendAiDockMessage();
