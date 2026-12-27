@@ -46,6 +46,7 @@ class MockStreamHandler(BaseHTTPRequestHandler):
         if "思考测试" in user_text:
             self._send_sse([
                 {"choices": [{"index": 0, "delta": {"reasoning_content": "先分析一下"}}]},
+                {"choices": [{"index": 0, "delta": {"reasoning_content": "，再核对公式"}}]},
                 {"choices": [{"index": 0, "delta": {"content": "思考后的正式回答。"}}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
             ])
@@ -196,7 +197,7 @@ def main():
 
         cid = new_conv()
         status, events, ctype = stream_call(f"/api/ai/conversations/{cid}/messages/stream", {
-            "content": "请解释哈希表的考点",
+            "content": "请结合教材解释哈希表的考点",
         })
         ok(status == 200 and ctype.startswith("text/event-stream"), "SSE 接口返回 text/event-stream")
         names = [name for name, _ in events]
@@ -206,13 +207,32 @@ def main():
         message = done["message"]
         ok(message["role"] == "assistant" and "流式回答" in message["content"], "done 返回完整助手消息")
         ok(len(message["sources"]) > 0, "自动检索在流式模式下仍附带来源")
+        ok(len(message["sources"]) <= 3, "自动检索最多附带 3 条来源")
+        source_titles = [str(s.get("title", "")).replace("错题：", "").replace("错题:", "").strip().casefold()
+                         for s in message["sources"]]
+        ok(len(source_titles) == len(set(source_titles)), "自动检索来源按标题去重")
         ok(requests_log[-1].get("stream") is True, "上游请求启用 stream=true")
         upstream = requests_log[-1]["messages"]
         ok(any("以下是系统从本地学习数据库" in str(m.get("content", "")) for m in upstream),
            "自动检索证据作为系统上下文发给模型")
+        ok(any("若某条与问题关系较弱或没有覆盖问题，可以忽略" in str(m.get("content", "")) for m in upstream),
+           "检索证据允许模型忽略弱相关资料")
         status, conv = call("GET", f"/api/ai/conversations/{cid}")
         ok(status == 200 and len(conv.get("messages", [])) == 2, "流式回答完成后写入用户与助手两条消息")
         ok(conv["messages"][-1]["content"] == message["content"], "落库内容与 done 消息一致")
+
+        simple_cid = new_conv()
+        status, events, ctype = stream_call(f"/api/ai/conversations/{simple_cid}/messages/stream", {
+            "content": "请解释哈希表的概念和特点",
+        })
+        ok(status == 200, "简单概念问题流式请求成功")
+        done = next(data for name, data in events if name == "done")
+        ok(done["message"].get("sources") == [], "简单概念问题不返回本地检索来源")
+        ok(not any(name == "stage" and data.get("stage") == "retrieving" for name, data in events),
+           "简单概念问题不发送检索阶段")
+        simple_upstream = requests_log[-1]["messages"]
+        ok(not any("以下是系统从本地学习数据库" in str(m.get("content", "")) for m in simple_upstream),
+           "简单概念问题不注入检索证据")
 
         second_cid = new_conv()
         status, events, ctype = stream_call(f"/api/ai/conversations/{second_cid}/messages/stream", {
@@ -241,7 +261,7 @@ def main():
 
         fourth_cid = new_conv()
         status, events, ctype = stream_call(f"/api/ai/conversations/{fourth_cid}/messages/stream", {
-            "content": "工具回退测试",
+            "content": "工具回退测试：请结合教材解释哈希表",
         })
         ok(status == 200, "工具不受支持时流式接口仍返回 200")
         ok(any(name == "reset" and data.get("reason") == "fallback" for name, data in events),
@@ -257,8 +277,14 @@ def main():
         })
         ok(status == 200 and any(name == "stage" and data.get("stage") == "thinking" for name, data in events),
            "上游只发送思考内容时先发送 thinking 阶段事件")
+        reasoning_text = "".join(data.get("content", "") for name, data in events if name == "reasoning")
+        ok(reasoning_text == "先分析一下，再核对公式", "思考内容通过 reasoning 事件实时完整透传")
         done = next(data for name, data in events if name == "done")
         ok(done["message"]["content"] == "思考后的正式回答。", "思考后的正式回答落库")
+        ok(done["message"].get("reasoning") == reasoning_text, "done 消息包含完整思考过程")
+        status, conv = call("GET", f"/api/ai/conversations/{fifth_cid}")
+        ok(status == 200 and conv["messages"][-1].get("reasoning") == reasoning_text,
+           "思考过程随助手消息持久化，历史可展开查看")
 
         sixth_cid = new_conv()
         status, events, ctype = stream_call(f"/api/ai/conversations/{sixth_cid}/messages/stream", {

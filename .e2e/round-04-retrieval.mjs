@@ -232,7 +232,7 @@ try {
   const req = mockLog[mark];
   assert(req && req.payload.model === 'mock-retrieval-model', '对话请求未使用刚保存的模型');
   assert(!('tools' in req.payload), 'auto 模式不应向上游发送 tools 参数');
-  assert(req.payload.messages.some((m) => m.role === 'system' && String(m.content || '').includes('本地 SQLite 学习库检索到的参考条目')), 'auto 模式未把检索证据注入上游请求');
+  assert(req.payload.messages.some((m) => m.role === 'system' && String(m.content || '').includes('本地学习数据库按当前问题检索到的参考条目')), 'auto 模式未把检索证据注入上游请求');
   assert(req.payload.messages.some((m) => m.role === 'system' && String(m.content || '').includes('哈希表')), '检索证据未包含问题关键词');
 
   await waitFor(`document.querySelectorAll('#aiDockMessages .ai-source').length > 0`, '小窗回答显示来源卡片');

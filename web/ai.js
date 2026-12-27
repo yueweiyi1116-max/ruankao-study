@@ -4,8 +4,8 @@
    AI 答疑：对话页面、上下文入口与设置
    ========================================================= */
 
-state.ai = { conversations: [], active: null, sending: false, error: '', pendingPrompt: '', streamingText: '', stage: '' };
-state.aiDock = { open: false, active: null, loading: false, sending: false, error: '', draft: '', quote: '', streamingText: '', stage: '' };
+state.ai = { conversations: [], active: null, sending: false, error: '', pendingPrompt: '', streamingText: '', streamingReasoning: '', stage: '' };
+state.aiDock = { open: false, active: null, loading: false, sending: false, error: '', draft: '', quote: '', streamingText: '', streamingReasoning: '', stage: '' };
 let aiSelText = '';
 let aiDockBound = false;
 const AI_DOCK_STORAGE_KEY = 'study.ai.dockConv';
@@ -73,14 +73,38 @@ function anchorAiStreaming(root, pending) {
   root.scrollTop = Math.max(0, target);
 }
 
-function updateAiStreaming(rootSelector, text, stage) {
+function renderAiThinking(reasoning, open = false) {
+  const text = reasoning || '';
+  if (!text) return '';
+  return `<details class="ai-thinking"${open ? ' open' : ''}><summary>思考过程</summary><div class="ai-thinking-body">${esc(text)}</div></details>`;
+}
+
+function updateAiStreaming(rootSelector, text, stage, reasoning) {
   const root = document.querySelector(rootSelector);
   if (!root) return;
   const pending = root.querySelector('.ai-msg.streaming');
   if (!pending) return;
   const meta = pending.querySelector('.ai-msg-meta');
   if (meta) meta.textContent = 'AI 答疑 · ' + (stage || (text ? '正在生成回答' : '正在思考'));
+  const body = pending.querySelector('.ai-msg-body');
   const bubble = pending.querySelector('.ai-bubble');
+  if (body) {
+    let thinking = body.querySelector('.ai-thinking');
+    if (reasoning) {
+      if (!thinking) {
+        thinking = document.createElement('details');
+        thinking.className = 'ai-thinking';
+        thinking.open = true;
+        thinking.innerHTML = '<summary>思考过程</summary><div class="ai-thinking-body"></div>';
+        if (bubble) body.insertBefore(thinking, bubble);
+        else body.appendChild(thinking);
+      }
+      const thinkingBody = thinking.querySelector('.ai-thinking-body');
+      if (thinkingBody && thinkingBody.textContent !== reasoning) thinkingBody.textContent = reasoning;
+    } else if (thinking) {
+      thinking.remove();
+    }
+  }
   if (bubble) {
     if (text) bubble.innerHTML = `<div class="ai-stream-text md">${mdToHtml(text)}</div>`;
     else bubble.innerHTML = '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>';
@@ -156,11 +180,13 @@ function renderAiMessage(m) {
   const content = isUser
     ? `<div class="ai-user-text">${esc(m.content)}</div>`
     : mdToHtml(m.content || '');
+  const thinkingHtml = !isUser ? renderAiThinking(m.reasoning, false) : '';
   const sourcesHtml = !isUser ? renderAiSources(m.sources) : '';
   return `<div class="ai-msg ${isUser ? 'user' : 'assistant'}">
     <div class="ai-avatar">${isUser ? '你' : 'AI'}</div>
     <div class="ai-msg-body">
       <div class="ai-msg-meta">${roleLabel} · ${esc(fmtDateTime(m.created_at))}</div>
+      ${thinkingHtml}
       <div class="ai-bubble ${isUser ? '' : 'md'}">${content}</div>
       ${sourcesHtml}
     </div>
@@ -205,11 +231,13 @@ function renderAiMessages(active) {
     </div>`;
   }
   const streaming = state.ai.streamingText || '';
+  const reasoning = state.ai.streamingReasoning || '';
   const streamingLabel = state.ai.stage || (streaming ? '正在生成回答' : '正在思考');
   return msgs.map(renderAiMessage).join('') + (state.ai.sending ? `<div class="ai-msg assistant streaming">
     <div class="ai-avatar">AI</div>
     <div class="ai-msg-body">
       <div class="ai-msg-meta">AI 答疑 · ${esc(streamingLabel)}</div>
+      ${renderAiThinking(reasoning, true)}
       <div class="ai-bubble md">${streaming ? `<div class="ai-stream-text md">${mdToHtml(streaming)}</div>` : '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>'}</div>
     </div>
   </div>` : '');
@@ -323,6 +351,7 @@ async function renderAiPage(seq, query) {
   state.ai.error = '';
   if (!state.ai.sending) {
     state.ai.streamingText = '';
+    state.ai.streamingReasoning = '';
     state.ai.stage = '';
   }
   const pending = state.ai.pendingPrompt;
@@ -350,6 +379,7 @@ async function sendAiMessage() {
   state.ai.sending = true;
   state.ai.error = '';
   state.ai.streamingText = '';
+  state.ai.streamingReasoning = '';
   state.ai.stage = '';
   try {
     let active = state.ai.active;
@@ -367,13 +397,17 @@ async function sendAiMessage() {
     await streamAiSse(`/api/ai/conversations/${active.id}/messages/stream`, { content }, (event, data) => {
       if (event === 'stage') {
         state.ai.stage = data.text || '';
-        updateAiStreaming('#aiMessages', state.ai.streamingText, state.ai.stage || '正在生成回答');
+        updateAiStreaming('#aiMessages', state.ai.streamingText, state.ai.stage || '正在生成回答', state.ai.streamingReasoning);
+      } else if (event === 'reasoning') {
+        state.ai.streamingReasoning += data.content || '';
+        updateAiStreaming('#aiMessages', state.ai.streamingText, state.ai.stage || '正在思考', state.ai.streamingReasoning);
       } else if (event === 'delta') {
         state.ai.streamingText += data.content || '';
-        updateAiStreaming('#aiMessages', state.ai.streamingText, state.ai.stage || '正在生成回答');
+        updateAiStreaming('#aiMessages', state.ai.streamingText, state.ai.stage || '正在生成回答', state.ai.streamingReasoning);
       } else if (event === 'reset') {
         state.ai.streamingText = '';
-        updateAiStreaming('#aiMessages', '', '正在整理回答…');
+        state.ai.streamingReasoning = '';
+        updateAiStreaming('#aiMessages', '', '正在整理回答…', '');
       } else if (event === 'error') {
         throw new Error(data.message || 'AI 回答生成失败');
       } else if (event === 'done') {
@@ -385,6 +419,7 @@ async function sendAiMessage() {
     if (state.ai.active && state.ai.active.id === active.id) state.ai.active = updated;
     state.ai.sending = false;
     state.ai.streamingText = '';
+    state.ai.streamingReasoning = '';
     state.ai.stage = '';
     try {
       const list = await api('/api/ai/conversations');
@@ -394,6 +429,7 @@ async function sendAiMessage() {
   } catch (err) {
     state.ai.sending = false;
     state.ai.streamingText = '';
+    state.ai.streamingReasoning = '';
     state.ai.stage = '';
     state.ai.error = err.message || String(err);
     const cur = state.ai.active;
@@ -410,6 +446,7 @@ async function startNewAiChat() {
   state.ai.pendingPrompt = '';
   state.ai.error = '';
   state.ai.streamingText = '';
+  state.ai.streamingReasoning = '';
   state.ai.stage = '';
   const { segs, query } = parseLocation();
   if (segs[0] === 'ai' && !query.c) {
@@ -437,6 +474,7 @@ async function deleteAiConversation(id) {
       state.aiDock.draft = '';
       state.aiDock.quote = '';
       state.aiDock.streamingText = '';
+      state.aiDock.streamingReasoning = '';
       state.aiDock.stage = '';
       aiDockSaveId(null);
       if (state.aiDock.open) renderAiDock();
@@ -1259,11 +1297,13 @@ function renderAiDock(opts = {}) {
   } else {
     const msgs = active.messages || [];
     const streaming = d.streamingText || '';
+    const reasoning = d.streamingReasoning || '';
     const streamingLabel = d.stage || (streaming ? '正在生成回答' : '正在思考');
     const pending = d.sending ? `<div class="ai-msg assistant streaming">
       <div class="ai-avatar">AI</div>
       <div class="ai-msg-body">
         <div class="ai-msg-meta">AI 答疑 · ${esc(streamingLabel)}</div>
+        ${renderAiThinking(reasoning, true)}
         <div class="ai-bubble md">${streaming ? `<div class="ai-stream-text md">${mdToHtml(streaming)}</div>` : '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>'}</div>
       </div>
     </div>` : '';
@@ -1328,6 +1368,7 @@ function openAiDock(opts = {}) {
     d.quote = '';
     d.draft = '';
     d.streamingText = '';
+    d.streamingReasoning = '';
     d.stage = '';
     aiDockSaveId(null);
   }
@@ -1340,6 +1381,7 @@ function openAiDock(opts = {}) {
     d.draft = opts.prompt || '';
     d.quote = '';
     d.streamingText = '';
+    d.streamingReasoning = '';
     d.stage = '';
     aiDockSaveId(null);
     renderAiDock();
@@ -1366,6 +1408,7 @@ function openAiDock(opts = {}) {
   if (!d.active && savedId && !opts.fresh) {
     d.loading = true;
     d.streamingText = '';
+    d.streamingReasoning = '';
     d.stage = '';
     renderAiDock();
     (async () => {
@@ -1400,6 +1443,7 @@ function newAiDockChat() {
   d.quote = '';
   d.error = '';
   d.streamingText = '';
+  d.streamingReasoning = '';
   d.stage = '';
   aiDockSaveId(null);
   renderAiDock({ focus: true });
@@ -1422,6 +1466,7 @@ async function sendAiDockMessage() {
   d.sending = true;
   d.error = '';
   d.streamingText = '';
+  d.streamingReasoning = '';
   d.stage = '';
   d.draft = '';
   d.quote = '';
@@ -1440,13 +1485,17 @@ async function sendAiDockMessage() {
     await streamAiSse(`/api/ai/conversations/${active.id}/messages/stream`, { content }, (event, data) => {
       if (event === 'stage') {
         d.stage = data.text || '';
-        updateAiStreaming('#aiDockMessages', d.streamingText, d.stage || '正在生成回答');
+        updateAiStreaming('#aiDockMessages', d.streamingText, d.stage || '正在生成回答', d.streamingReasoning);
+      } else if (event === 'reasoning') {
+        d.streamingReasoning += data.content || '';
+        updateAiStreaming('#aiDockMessages', d.streamingText, d.stage || '正在思考', d.streamingReasoning);
       } else if (event === 'delta') {
         d.streamingText += data.content || '';
-        updateAiStreaming('#aiDockMessages', d.streamingText, d.stage || '正在生成回答');
+        updateAiStreaming('#aiDockMessages', d.streamingText, d.stage || '正在生成回答', d.streamingReasoning);
       } else if (event === 'reset') {
         d.streamingText = '';
-        updateAiStreaming('#aiDockMessages', '', '正在整理回答…');
+        d.streamingReasoning = '';
+        updateAiStreaming('#aiDockMessages', '', '正在整理回答…', '');
       } else if (event === 'error') {
         throw new Error(data.message || 'AI 回答生成失败');
       } else if (event === 'done') {
@@ -1457,6 +1506,7 @@ async function sendAiDockMessage() {
     d.active = await api(`/api/ai/conversations/${active.id}`);
     d.sending = false;
     d.streamingText = '';
+    d.streamingReasoning = '';
     d.stage = '';
     renderAiDock({ preserveScroll: true });
     try {
@@ -1466,6 +1516,7 @@ async function sendAiDockMessage() {
   } catch (err) {
     d.sending = false;
     d.streamingText = '';
+    d.streamingReasoning = '';
     d.stage = '';
     d.error = err.message || String(err);
     const cid = active ? active.id : (d.active ? d.active.id : null);

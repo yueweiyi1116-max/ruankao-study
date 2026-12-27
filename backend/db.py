@@ -249,6 +249,7 @@ CREATE TABLE IF NOT EXISTS ai_messages (
     conversation_id INTEGER NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
     role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
     content TEXT NOT NULL,
+    reasoning TEXT NOT NULL DEFAULT '',
     sources_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
@@ -331,6 +332,8 @@ def init_db(db_path: Path | str | None = None) -> None:
         ai_cols = {row["name"] for row in conn.execute("PRAGMA table_info(ai_messages)")}
         if ai_cols and "sources_json" not in ai_cols:
             conn.execute("ALTER TABLE ai_messages ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'")
+        if ai_cols and "reasoning" not in ai_cols:
+            conn.execute("ALTER TABLE ai_messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''")
         # 计划自动化：阶段完成条件、阶段状态、任务自动判定规则。
         phase_cols = {row["name"] for row in conn.execute("PRAGMA table_info(study_phases)")}
         for col, ddl in (

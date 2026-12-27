@@ -49,8 +49,10 @@ const mock = http.createServer((req, res) => {
       'Connection': 'keep-alive',
     });
     const send = (obj) => res.write('data: ' + JSON.stringify(obj) + '\n\n');
-    send({ choices: [{ index: 0, delta: { reasoning_content: '先想一想' } }] });
-    await sleep(180);
+    send({ choices: [{ index: 0, delta: { reasoning_content: '先想一想，' } }] });
+    await sleep(1000);
+    send({ choices: [{ index: 0, delta: { reasoning_content: '再核对公式。' } }] });
+    await sleep(260);
     send({ choices: [{ index: 0, delta: { content: '### 流式回答\n\n第一段' } }] });
     await sleep(1800);
     send({ choices: [{ index: 0, delta: { content: '，第二段完成。' } }] });
@@ -198,6 +200,14 @@ try {
   await setVal('#aiInput', '流式页面测试：哈希表');
   await ev(`document.querySelector('#ai-form').requestSubmit()`);
   await waitFor(`document.querySelector('#aiMessages')?.innerText.includes('流式页面测试：哈希表')`, '页面用户消息');
+  await waitFor(`document.querySelector('#aiMessages .ai-msg.streaming .ai-thinking-body')?.textContent.includes('先想一想')`, '页面思考过程首段');
+  assert(await ev(`document.querySelector('#aiMessages .ai-msg.streaming .ai-thinking')?.open === true`), '流式思考过程默认未展开');
+  await shot('ui-ai-thinking.png');
+  await ev(`document.querySelector('#aiMessages .ai-msg.streaming .ai-thinking summary')?.click()`);
+  await waitFor(`document.querySelector('#aiMessages .ai-msg.streaming .ai-thinking-body')?.textContent.includes('再核对公式')`, '页面思考过程增量');
+  const pageThink = await ev(`(() => { const d = document.querySelector('#aiMessages .ai-msg.streaming .ai-thinking'); return d ? { open: d.open, body: d.querySelector('.ai-thinking-body')?.textContent || '' } : null; })()`);
+  assert(pageThink && pageThink.open === false && pageThink.body.includes('先想一想') && pageThink.body.includes('再核对公式'), '折叠后思考过程仍持续更新且不自动展开');
+  log('完整页面思考过程实时透传、可折叠且不抢开通过');
   await waitFor(`document.querySelector('#aiMessages .ai-msg.streaming .ai-stream-text')?.innerText.includes('第一段')`, '页面首个流式分片');
   const pagePartial = await ev(`document.querySelector('#aiMessages .ai-msg.streaming .ai-stream-text')?.innerText || ''`);
   assert(pagePartial.includes('第一段') && !pagePartial.includes('第二段完成'), '页面没有增量渲染流式分片');
@@ -209,6 +219,8 @@ try {
   const pageFinal = await ev(`document.querySelector('#aiMessages .ai-msg.assistant:not(.streaming) .ai-bubble')?.innerText || ''`);
   assert(pageFinal.includes('第一段') && pageFinal.includes('第二段完成'), '页面最终回答不完整');
   assert(!pageFinal.includes('###'), '页面最终回答未把 Markdown 渲染为 HTML');
+  const pageHistoryThink = await ev(`(() => { const d = document.querySelector('#aiMessages .ai-msg.assistant:not(.streaming) .ai-thinking'); return d ? { open: d.open, body: d.querySelector('.ai-thinking-body')?.textContent || '' } : null; })()`);
+  assert(pageHistoryThink && pageHistoryThink.open === false && pageHistoryThink.body.includes('先想一想') && pageHistoryThink.body.includes('再核对公式'), '完整页面历史思考过程缺失或未保持折叠');
   log('完整页面流式回答与 Markdown 收尾通过');
 
   /* 2. 悬浮小窗：从知识点带入上下文并流式显示 */
@@ -221,6 +233,13 @@ try {
   await setVal('#aiDockInput', '流式小窗测试：哈希表');
   await ev(`document.querySelector('#aiDockForm').requestSubmit()`);
   await waitFor(`document.querySelector('#aiDockMessages')?.innerText.includes('流式小窗测试：哈希表')`, '小窗用户消息');
+  await waitFor(`document.querySelector('#aiDockMessages .ai-msg.streaming .ai-thinking-body')?.textContent.includes('先想一想')`, '小窗思考过程首段');
+  assert(await ev(`document.querySelector('#aiDockMessages .ai-msg.streaming .ai-thinking')?.open === true`), '小窗流式思考过程默认未展开');
+  await ev(`document.querySelector('#aiDockMessages .ai-msg.streaming .ai-thinking summary')?.click()`);
+  await waitFor(`document.querySelector('#aiDockMessages .ai-msg.streaming .ai-thinking-body')?.textContent.includes('再核对公式')`, '小窗思考过程增量');
+  const dockThink = await ev(`(() => { const d = document.querySelector('#aiDockMessages .ai-msg.streaming .ai-thinking'); return d ? { open: d.open, body: d.querySelector('.ai-thinking-body')?.textContent || '' } : null; })()`);
+  assert(dockThink && dockThink.open === false && dockThink.body.includes('先想一想') && dockThink.body.includes('再核对公式'), '小窗折叠后思考过程仍持续更新且不自动展开');
+  log('小窗思考过程实时透传、可折叠且不抢开通过');
   await waitFor(`document.querySelector('#aiDockMessages .ai-msg.streaming .ai-stream-text')?.innerText.includes('第一段')`, '小窗首个流式分片');
   const dockPartial = await ev(`document.querySelector('#aiDockMessages .ai-msg.streaming .ai-stream-text')?.innerText || ''`);
   assert(dockPartial.includes('第一段') && !dockPartial.includes('第二段完成'), '小窗没有增量渲染流式分片');
@@ -231,6 +250,8 @@ try {
   const dockFinal = await ev(`document.querySelector('#aiDockMessages .ai-msg.assistant:not(.streaming) .ai-bubble')?.innerText || ''`);
   assert(dockFinal.includes('第一段') && dockFinal.includes('第二段完成'), '小窗最终回答不完整');
   assert(!dockFinal.includes('###'), '小窗最终回答未把 Markdown 渲染为 HTML');
+  const dockHistoryThink = await ev(`(() => { const d = document.querySelector('#aiDockMessages .ai-msg.assistant:not(.streaming) .ai-thinking'); return d ? { open: d.open, body: d.querySelector('.ai-thinking-body')?.textContent || '' } : null; })()`);
+  assert(dockHistoryThink && dockHistoryThink.open === false && dockHistoryThink.body.includes('先想一想') && dockHistoryThink.body.includes('再核对公式'), '小窗历史思考过程缺失或未保持折叠');
   await shot('ui-ai-stream-dock.png');
   log('小窗流式回答与 Markdown 收尾通过');
 

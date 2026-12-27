@@ -23,4 +23,4 @@ AI_DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 AI_DEFAULT_MODEL = "deepseek-chat"
 AI_DEFAULT_TEMPERATURE = 0.3
 AI_DEFAULT_MAX_TOKENS = 2000
-AI_TIMEOUT_SECONDS = int(os.environ.get("STUDY_AI_TIMEOUT", "90"))
+AI_TIMEOUT_SECONDS = int(os.environ.get("STUDY_AI_TIMEOUT", "240"))

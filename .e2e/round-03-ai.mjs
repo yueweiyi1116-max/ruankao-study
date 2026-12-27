@@ -229,7 +229,7 @@ try {
 
   /* 1. 设置页：保存 AI 配置 + 测试连接 */
   await go('#/settings', `document.querySelector('#ai-settings-card') && document.querySelector('#ai-settings-form')`, '设置页 AI 配置');
-  assert((await ev(`document.querySelector('#ai-settings-card').innerText.includes('尚未配置') || document.querySelector('#ai-settings-card').innerText.includes('已保存密钥')`)), 'AI 配置卡片未渲染');
+  assert((await ev(`(() => { const t = document.querySelector('#ai-settings-card').innerText; return t.includes('尚未配置') || t.includes('已保存密钥') || t.includes('接口已配置'); })()`)), 'AI 配置卡片未渲染');
   await setVal('#set-ai-base-url', MOCK_BASE);
   await setVal('#set-ai-model', 'mock-ui-model');
   await setVal('#set-ai-key', SECRET);

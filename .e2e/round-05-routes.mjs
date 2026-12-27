@@ -259,7 +259,7 @@ try {
   req = mockLog[asked.mark];
   assert(req && req.payload.model === 'mock-route-a', '小窗对话未走路由 A');
   assert(req.auth === `Bearer ${KEY_A}`, '路由 A 对话未携带自身密钥');
-  assert(req.payload.messages.some((m) => m.role === 'system' && String(m.content || '').includes('本地 SQLite 学习库检索到的参考条目')), '路由 A 对话缺少自动检索证据');
+  assert(req.payload.messages.some((m) => m.role === 'system' && String(m.content || '').includes('本地学习数据库按当前问题检索到的参考条目')), '路由 A 对话缺少自动检索证据');
   await waitFor(`document.querySelectorAll('#aiDockMessages .ai-source').length > 0`, '路由 A 对话来源卡片');
   log('小窗对话走路由 A 与检索来源通过');
 

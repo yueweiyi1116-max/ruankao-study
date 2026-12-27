@@ -156,6 +156,9 @@ def main():
     conn.execute("PRAGMA query_only=ON")
     results = retrieval.search(conn, "哈希表", scope="all", limit=5)
     ok(bool(results), "关键词「哈希表」可跨库检索到结果")
+    titles = [str(r.get("title", "")).replace("错题：", "").replace("错题:", "").strip().casefold()
+              for r in results]
+    ok(len(titles) == len(set(titles)), "跨库检索结果按标题去重")
     ok(all(r["source_type"] in retrieval.SCOPES for r in results), "检索结果类型均为允许的学习资料类型")
     ok(all(
         r["source_type"] in retrieval.SCOPES and r["source_id"] > 0 and r["title"]
@@ -250,12 +253,16 @@ def main():
         set_ai("mock-auto", "auto")
         conv_id = new_conv()
         mark = len(requests_log)
-        status, after = send(conv_id, "请解释哈希表的概念和特点")
+        status, after = send(conv_id, "请结合教材解释哈希表的概念和特点")
         ok(status == 200, "auto 模式消息请求成功")
         assistant = after["messages"][-1]
         ok(assistant["role"] == "assistant" and "模拟回答" in assistant["content"], "模型回答落库")
         sources = assistant.get("sources") or []
         ok(bool(sources), "auto 模式返回数据库检索来源")
+        ok(len(sources) <= 3, "auto 模式最多返回 3 条来源")
+        source_titles = [str(s.get("title", "")).replace("错题：", "").replace("错题:", "").strip().casefold()
+                         for s in sources]
+        ok(len(source_titles) == len(set(source_titles)), "auto 模式来源按标题去重")
         ok(all({"index", "type", "id", "title", "chapter", "snippet"} <= set(s) for s in sources),
            "来源字段包含编号、类型、标题、章节和片段")
         auto_payload = requests_log[mark]["payload"]
@@ -263,12 +270,24 @@ def main():
         system_texts = [str(m.get("content") or "") for m in auto_payload["messages"] if m.get("role") == "system"]
         ok(len(system_texts) == 1 and auto_payload["messages"][0].get("role") == "system",
            "auto 模式只发送一条位于开头的 system 消息")
-        ok(any("本地 SQLite 学习库检索到的参考条目" in text and "哈希表" in text for text in system_texts),
+        ok(any("以下是系统从本地学习数据库按当前问题检索到的参考条目" in text and "哈希表" in text
+               for text in system_texts),
            "auto 模式将检索证据注入系统消息")
         status, detail = call("GET", f"/api/ai/conversations/{conv_id}")
         ok(status == 200 and detail["messages"][-1].get("sources") == sources, "来源随助手消息持久化")
         status, source_detail = call("GET", f"/api/ai/sources/{sources[0]['type']}/{sources[0]['id']}")
         ok(status == 200 and isinstance(source_detail.get("source"), dict), "回答来源可点击读取详情")
+
+        # auto：简单概念问题不自动检索。
+        simple_conv = new_conv()
+        mark = len(requests_log)
+        status, after = send(simple_conv, "请解释哈希表的概念和特点")
+        ok(status == 200 and after["messages"][-1].get("sources") == [],
+           "auto 模式对简单概念问题不检索、不返回来源")
+        simple_payload = requests_log[mark]["payload"]
+        ok(not any("以下是系统从本地学习数据库按当前问题检索到的参考条目" in str(m.get("content") or "")
+                   for m in simple_payload["messages"]),
+           "auto 模式对简单概念问题不注入检索证据")
 
         # off：不发检索证据、不返回来源。
         set_ai("mock-auto", "off")
@@ -277,7 +296,7 @@ def main():
         status, after = send(conv_off, "请解释哈希表的概念和特点")
         ok(status == 200 and after["messages"][-1].get("sources") == [], "off 模式不返回来源")
         off_payload = requests_log[mark]["payload"]
-        ok(not any("本地 SQLite 学习库检索到的参考条目" in str(m.get("content") or "")
+        ok(not any("以下是系统从本地学习数据库按当前问题检索到的参考条目" in str(m.get("content") or "")
                    for m in off_payload["messages"]),
            "off 模式不注入检索证据")
 
@@ -311,7 +330,7 @@ def main():
         # tools 下游不支持 tools 时，自动降级为 auto 检索。
         conv_fallback = new_conv()
         mark = len(requests_log)
-        status, after = send(conv_fallback, "触发工具不支持：请解释哈希表")
+        status, after = send(conv_fallback, "触发工具不支持：请结合教材解释哈希表")
         ok(status == 200 and "已自动检索降级回答" in after["messages"][-1]["content"],
            "tools 不支持时自动降级为 auto 检索")
         ok(bool(after["messages"][-1].get("sources")), "降级后的 auto 回答仍带来源")
@@ -319,7 +338,7 @@ def main():
         ok(len(fallback_requests) == 2 and bool(fallback_requests[0]["payload"].get("tools"))
            and not fallback_requests[1]["payload"].get("tools"),
            "降级时先尝试 tools，再改发不带 tools 的 auto 请求")
-        ok(any("本地 SQLite 学习库检索到的参考条目" in str(m.get("content") or "")
+        ok(any("以下是系统从本地学习数据库按当前问题检索到的参考条目" in str(m.get("content") or "")
                for m in fallback_requests[1]["payload"]["messages"]),
            "降级请求已注入 auto 检索证据")
 
@@ -337,7 +356,7 @@ def main():
         set_ai("mock-model-b", "auto")
         conv_switch = new_conv()
         mark = len(requests_log)
-        status, after = send(conv_switch, "请解释哈希表的概念")
+        status, after = send(conv_switch, "请结合教材解释哈希表的概念")
         ok(status == 200 and "模拟回答(mock-model-b)" in after["messages"][-1]["content"],
            "切换 OpenAI 兼容模型后对话仍正常")
         ok(bool(after["messages"][-1].get("sources")), "切换模型后数据库检索仍返回来源")
