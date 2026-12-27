@@ -621,6 +621,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--teal); }
 .ai-user-text { white-space: pre-wrap; }
 .ai-bubble.md > :first-child { margin-top: 0; }
 .ai-bubble.md > :last-child { margin-bottom: 0; }
+.ai-stream-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-welcome { margin: auto; max-width: 640px; text-align: center; padding: 24px 8px; }
 .ai-welcome-mark { width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center; margin: 0 auto 14px; background: linear-gradient(150deg, var(--teal), #0f3f3b); color: #f4e9cf; font-family: var(--font-serif); font-size: 24px; font-weight: 700; box-shadow: var(--shadow-sm); }
 .ai-welcome h2 { font-family: var(--font-serif); font-size: 24px; margin: 0 0 8px; }

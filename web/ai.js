@@ -4,8 +4,8 @@
    AI 答疑：对话页面、上下文入口与设置
    ========================================================= */
 
-state.ai = { conversations: [], active: null, sending: false, error: '', pendingPrompt: '' };
-state.aiDock = { open: false, active: null, loading: false, sending: false, error: '', draft: '', quote: '' };
+state.ai = { conversations: [], active: null, sending: false, error: '', pendingPrompt: '', streamingText: '', stage: '' };
+state.aiDock = { open: false, active: null, loading: false, sending: false, error: '', draft: '', quote: '', streamingText: '', stage: '' };
 let aiSelText = '';
 let aiDockBound = false;
 const AI_DOCK_STORAGE_KEY = 'study.ai.dockConv';
@@ -14,6 +14,68 @@ const AI_DOCK_POS_KEY = 'study.ai.dockPos';
 const AI_DOCK_DEFAULT_SIZE = { width: 410, height: 620 };
 let aiDockResize = null;
 let aiDockMove = null;
+
+async function streamAiSse(url, payload, onEvent) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let message = `请求失败（${res.status}）`;
+    try {
+      const data = await res.json();
+      message = data.error || data.message || message;
+    } catch (e) { /* 使用 HTTP 状态作为错误信息 */ }
+    throw new Error(message);
+  }
+  if (!res.body) throw new Error('当前浏览器不支持流式响应');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  const dispatch = (block) => {
+    let event = 'message';
+    const dataLines = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) return;
+    let data;
+    try { data = JSON.parse(dataLines.join('\n')); }
+    catch (e) { data = { content: dataLines.join('\n') }; }
+    onEvent(event, data);
+  };
+  const boundary = /\r?\n\r?\n/;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let match;
+    while ((match = boundary.exec(buffer))) {
+      const block = buffer.slice(0, match.index);
+      buffer = buffer.slice(match.index + match[0].length);
+      dispatch(block);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) dispatch(buffer);
+}
+
+function updateAiStreaming(rootSelector, text, stage) {
+  const root = document.querySelector(rootSelector);
+  if (!root) return;
+  const pending = root.querySelector('.ai-msg.streaming');
+  if (!pending) return;
+  const meta = pending.querySelector('.ai-msg-meta');
+  if (meta) meta.textContent = 'AI 答疑 · ' + (stage || (text ? '正在生成回答' : '正在思考'));
+  const bubble = pending.querySelector('.ai-bubble');
+  if (bubble) {
+    if (text) bubble.innerHTML = `<div class="ai-stream-text">${esc(text)}</div>`;
+    else bubble.innerHTML = '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>';
+  }
+  root.scrollTop = root.scrollHeight;
+}
 
 function aiContextTypeLabel(type) {
   return { knowledge: '知识点', question: '题目', wrong: '错题', document: '学习资料', none: '通用' }[type] || '通用';
@@ -131,11 +193,13 @@ function renderAiMessages(active) {
       <p class="tiny muted">可以直接输入你的疑问，也可以点击下方快捷问题。</p>
     </div>`;
   }
-  return msgs.map(renderAiMessage).join('') + (state.ai.sending ? `<div class="ai-msg assistant">
+  const streaming = state.ai.streamingText || '';
+  const streamingLabel = state.ai.stage || (streaming ? '正在生成回答' : '正在思考');
+  return msgs.map(renderAiMessage).join('') + (state.ai.sending ? `<div class="ai-msg assistant streaming">
     <div class="ai-avatar">AI</div>
     <div class="ai-msg-body">
-      <div class="ai-msg-meta">AI 答疑 · 正在思考</div>
-      <div class="ai-bubble"><div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div></div>
+      <div class="ai-msg-meta">AI 答疑 · ${esc(streamingLabel)}</div>
+      <div class="ai-bubble md">${streaming ? `<div class="ai-stream-text">${esc(streaming)}</div>` : '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>'}</div>
     </div>
   </div>` : '');
 }
@@ -244,6 +308,10 @@ async function renderAiPage(seq, query) {
   if (!isCurrent(seq)) return;
   state.ai.active = active;
   state.ai.error = '';
+  if (!state.ai.sending) {
+    state.ai.streamingText = '';
+    state.ai.stage = '';
+  }
   const pending = state.ai.pendingPrompt;
   state.ai.pendingPrompt = '';
   renderAiLayout(seq, { focusInput: !!pending });
@@ -268,6 +336,8 @@ async function sendAiMessage() {
   }
   state.ai.sending = true;
   state.ai.error = '';
+  state.ai.streamingText = '';
+  state.ai.stage = '';
   try {
     let active = state.ai.active;
     if (!active) {
@@ -280,10 +350,29 @@ async function sendAiMessage() {
     active.messages.push({ id: 'pending-user', role: 'user', content, created_at: new Date().toISOString() });
     input.value = '';
     if (state.currentPage === 'ai') renderAiLayout(state.navSeq);
-
-    const updated = await api(`/api/ai/conversations/${active.id}/messages`, { method: 'POST', body: { content } });
+    let gotDone = false;
+    await streamAiSse(`/api/ai/conversations/${active.id}/messages/stream`, { content }, (event, data) => {
+      if (event === 'stage') {
+        state.ai.stage = data.text || '';
+        updateAiStreaming('#aiMessages', state.ai.streamingText, state.ai.stage || '正在生成回答');
+      } else if (event === 'delta') {
+        state.ai.streamingText += data.content || '';
+        updateAiStreaming('#aiMessages', state.ai.streamingText, state.ai.stage || '正在生成回答');
+      } else if (event === 'reset') {
+        state.ai.streamingText = '';
+        updateAiStreaming('#aiMessages', '', '正在整理回答…');
+      } else if (event === 'error') {
+        throw new Error(data.message || 'AI 回答生成失败');
+      } else if (event === 'done') {
+        gotDone = true;
+      }
+    });
+    if (!gotDone) throw new Error('AI 回答生成中断，请重试');
+    const updated = await api(`/api/ai/conversations/${active.id}`);
     if (state.ai.active && state.ai.active.id === active.id) state.ai.active = updated;
     state.ai.sending = false;
+    state.ai.streamingText = '';
+    state.ai.stage = '';
     try {
       const list = await api('/api/ai/conversations');
       state.ai.conversations = list.items || [];
@@ -291,6 +380,8 @@ async function sendAiMessage() {
     if (state.currentPage === 'ai') renderAiLayout(state.navSeq);
   } catch (err) {
     state.ai.sending = false;
+    state.ai.streamingText = '';
+    state.ai.stage = '';
     state.ai.error = err.message || String(err);
     const cur = state.ai.active;
     if (cur && state.currentPage === 'ai') {
@@ -305,6 +396,8 @@ async function startNewAiChat() {
   closeModal(true);
   state.ai.pendingPrompt = '';
   state.ai.error = '';
+  state.ai.streamingText = '';
+  state.ai.stage = '';
   const { segs, query } = parseLocation();
   if (segs[0] === 'ai' && !query.c) {
     state.ai.active = null;
@@ -330,6 +423,8 @@ async function deleteAiConversation(id) {
       state.aiDock.active = null;
       state.aiDock.draft = '';
       state.aiDock.quote = '';
+      state.aiDock.streamingText = '';
+      state.aiDock.stage = '';
       aiDockSaveId(null);
       if (state.aiDock.open) renderAiDock();
     }
@@ -426,8 +521,8 @@ function renderAiSettingsCard(settings, routes = []) {
         <div class="field span-2">
           <label>知识库检索方式</label>
           <select class="input" id="set-ai-retrieval">
-            <option value="auto" ${retrievalMode === 'auto' ? 'selected' : ''}>自动检索（推荐：兼容任意模型，自动附带本地资料）</option>
-            <option value="tools" ${retrievalMode === 'tools' ? 'selected' : ''}>工具调用（由模型自主决定查什么，需要模型支持 tools）</option>
+            <option value="auto" ${retrievalMode === 'auto' ? 'selected' : ''}>自动检索（推荐：一次检索本地资料后流式回答，兼容任意模型）</option>
+            <option value="tools" ${retrievalMode === 'tools' ? 'selected' : ''}>工具调用（模型自主查资料，最多两轮；需要模型支持 tools）</option>
             <option value="off" ${retrievalMode === 'off' ? 'selected' : ''}>关闭检索（只使用当前上下文与对话记录）</option>
           </select>
           <div class="tiny muted" style="margin-top:5px">检索只读取本机 SQLite 中的知识点、题库、错题本与学习资料。自动模式兼容所有 OpenAI 兼容模型；工具模式在模型不支持时会自动退回普通检索。也可用环境变量 <code>STUDY_AI_RETRIEVAL_MODE</code> 覆盖。</div>
@@ -461,8 +556,8 @@ function openAiRouteForm(routeId) {
         <div class="field span-2">
           <label>知识库检索方式</label>
           <select class="input" id="route-retrieval">
-            <option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动检索（推荐：兼容任意模型，自动附带本地资料）</option>
-            <option value="tools" ${mode === 'tools' ? 'selected' : ''}>工具调用（由模型自主决定查什么，需要模型支持 tools）</option>
+            <option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动检索（推荐：一次检索本地资料后流式回答，兼容任意模型）</option>
+            <option value="tools" ${mode === 'tools' ? 'selected' : ''}>工具调用（模型自主查资料，最多两轮；需要模型支持 tools）</option>
             <option value="off" ${mode === 'off' ? 'selected' : ''}>关闭检索（只使用当前上下文与对话记录）</option>
           </select>
         </div>
@@ -1148,11 +1243,13 @@ function renderAiDock(opts = {}) {
     }
   } else {
     const msgs = active.messages || [];
-    const pending = d.sending ? `<div class="ai-msg assistant">
+    const streaming = d.streamingText || '';
+    const streamingLabel = d.stage || (streaming ? '正在生成回答' : '正在思考');
+    const pending = d.sending ? `<div class="ai-msg assistant streaming">
       <div class="ai-avatar">AI</div>
       <div class="ai-msg-body">
-        <div class="ai-msg-meta">AI 答疑 · 正在思考</div>
-        <div class="ai-bubble"><div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div></div>
+        <div class="ai-msg-meta">AI 答疑 · ${esc(streamingLabel)}</div>
+        <div class="ai-bubble md">${streaming ? `<div class="ai-stream-text">${esc(streaming)}</div>` : '<div class="ai-typing" aria-label="正在生成回答"><span></span><span></span><span></span></div>'}</div>
       </div>
     </div>` : '';
     body = `${renderAiContextBlock(active)}
@@ -1215,6 +1312,8 @@ function openAiDock(opts = {}) {
     d.sending = false;
     d.quote = '';
     d.draft = '';
+    d.streamingText = '';
+    d.stage = '';
     aiDockSaveId(null);
   }
   if (opts.quote) d.quote = opts.quote;
@@ -1225,6 +1324,8 @@ function openAiDock(opts = {}) {
     d.active = null;
     d.draft = opts.prompt || '';
     d.quote = '';
+    d.streamingText = '';
+    d.stage = '';
     aiDockSaveId(null);
     renderAiDock();
     (async () => {
@@ -1249,6 +1350,8 @@ function openAiDock(opts = {}) {
   const savedId = aiDockStoredId();
   if (!d.active && savedId && !opts.fresh) {
     d.loading = true;
+    d.streamingText = '';
+    d.stage = '';
     renderAiDock();
     (async () => {
       try {
@@ -1281,6 +1384,8 @@ function newAiDockChat() {
   d.draft = '';
   d.quote = '';
   d.error = '';
+  d.streamingText = '';
+  d.stage = '';
   aiDockSaveId(null);
   renderAiDock({ focus: true });
 }
@@ -1301,11 +1406,13 @@ async function sendAiDockMessage() {
     : question;
   d.sending = true;
   d.error = '';
+  d.streamingText = '';
+  d.stage = '';
   d.draft = '';
   d.quote = '';
   renderAiDock();
+  let active = d.active;
   try {
-    let active = d.active;
     if (!active) {
       active = await api('/api/ai/conversations', { method: 'POST', body: { context_type: 'none' } });
       d.active = active;
@@ -1314,12 +1421,28 @@ async function sendAiDockMessage() {
     active.messages = active.messages || [];
     active.messages.push({ id: 'pending-user', role: 'user', content, created_at: new Date().toISOString() });
     renderAiDock();
-    const updated = await api(`/api/ai/conversations/${active.id}/messages`, {
-      method: 'POST',
-      body: { content },
+    let gotDone = false;
+    await streamAiSse(`/api/ai/conversations/${active.id}/messages/stream`, { content }, (event, data) => {
+      if (event === 'stage') {
+        d.stage = data.text || '';
+        updateAiStreaming('#aiDockMessages', d.streamingText, d.stage || '正在生成回答');
+      } else if (event === 'delta') {
+        d.streamingText += data.content || '';
+        updateAiStreaming('#aiDockMessages', d.streamingText, d.stage || '正在生成回答');
+      } else if (event === 'reset') {
+        d.streamingText = '';
+        updateAiStreaming('#aiDockMessages', '', '正在整理回答…');
+      } else if (event === 'error') {
+        throw new Error(data.message || 'AI 回答生成失败');
+      } else if (event === 'done') {
+        gotDone = true;
+      }
     });
-    d.active = updated;
+    if (!gotDone) throw new Error('AI 回答生成中断，请重试');
+    d.active = await api(`/api/ai/conversations/${active.id}`);
     d.sending = false;
+    d.streamingText = '';
+    d.stage = '';
     renderAiDock();
     try {
       const list = await api('/api/ai/conversations');
@@ -1327,8 +1450,10 @@ async function sendAiDockMessage() {
     } catch (e) { /* 会话列表刷新失败不影响当前回答 */ }
   } catch (err) {
     d.sending = false;
+    d.streamingText = '';
+    d.stage = '';
     d.error = err.message || String(err);
-    const cid = d.active ? d.active.id : (active && active.id);
+    const cid = active ? active.id : (d.active ? d.active.id : null);
     if (cid) {
       try { d.active = await api(`/api/ai/conversations/${cid}`); } catch (e) { /* 保留已显示的本地消息 */ }
     }

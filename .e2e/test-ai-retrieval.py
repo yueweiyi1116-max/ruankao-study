@@ -80,10 +80,10 @@ class MockRetrievalAI(BaseHTTPRequestHandler):
                 break
 
         if "触发工具调用" in user_text:
-            if not tools:
-                self._final(payload, "工具模式意外降级")
-                return
             if len(tool_messages) == 0:
+                if not tools:
+                    self._final(payload, "工具模式意外降级")
+                    return
                 self._tool_call(
                     payload, "call_search", "search_knowledge",
                     json.dumps({"query": "哈希表", "limit": 2}, ensure_ascii=False),
@@ -297,8 +297,9 @@ def main():
         ok(all(sum(1 for m in r["payload"]["messages"] if m.get("role") == "system") == 1
                and r["payload"]["messages"][0].get("role") == "system"
                for r in tool_requests), "tools 多轮请求的 system 消息始终只有一条且位于开头")
-        ok(all(r["payload"].get("tools") and len(r["payload"]["tools"]) == 8 for r in tool_requests),
-           "三轮上游请求均携带同一组 8 个工具定义")
+        ok(all(r["payload"].get("tools") and len(r["payload"]["tools"]) == 8 for r in tool_requests[:2])
+           and not tool_requests[2]["payload"].get("tools"),
+           "前两轮工具请求携带同一组 8 个工具定义，最终一轮不带工具强制生成回答")
         second_messages = tool_requests[1]["payload"]["messages"]
         ok(any(m.get("role") == "tool" and m.get("tool_call_id") == "call_search"
                and "哈希表" in str(m.get("content")) for m in second_messages),

@@ -324,6 +324,45 @@ class Handler(BaseHTTPRequestHandler):
             raise svc.ApiError("请求体过大（上限 20MB）", 413)
         return self.rfile.read(length) if length > 0 else b""
 
+    def _write_sse(self, event: str, payload: Any) -> None:
+        chunk = f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+        self.wfile.write(chunk)
+        self.wfile.flush()
+
+    def _handle_ai_stream(self, conn, conv_id: int, body: Any) -> None:
+        try:
+            prepared = ai_svc.prepare_message(conn, conv_id, body if isinstance(body, dict) else {})
+        except svc.ApiError as exc:
+            self._send_json(exc.status, {"error": exc.message})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            for event, payload in ai_svc.stream_prepared(conn, prepared):
+                try:
+                    self._write_sse(event, payload)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    return
+        except svc.ApiError as exc:
+            try:
+                self._write_sse("error", {"message": exc.message, "status": exc.status})
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            try:
+                self._write_sse("error", {"message": f"服务器内部错误：{exc}"})
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
     def _handle(self, method: str) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
@@ -333,6 +372,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = _parse_json(self._read_body()) if method in {"POST", "PUT", "PATCH", "DELETE"} else {}
                 conn = connect()
                 try:
+                    stream_match = re.fullmatch(r"/api/ai/conversations/(\d+)/messages/stream", path)
+                    if method == "POST" and stream_match:
+                        self._handle_ai_stream(conn, int(stream_match.group(1)), body)
+                        return
                     status, payload, disposition = route_api(method, path, query, body, conn)
                 finally:
                     conn.close()
