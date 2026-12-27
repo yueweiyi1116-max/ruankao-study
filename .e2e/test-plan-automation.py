@@ -81,8 +81,16 @@ def main():
         ntid = int(n_task["id"])
         ok(not n_task["completed"] and n_task["rule_status"] == "pending", "笔记任务初始未完成")
         note_req = next(r for r in n_task["requirements"] if r["code"] == "notes")
-        ok(note_req["items"] and note_req["items"][0]["href"].endswith("chapter=4"), "笔记要求返回可点击的章节笔记链接")
-        ok("notes" in {l["kind"] for l in n_task["links"]}, "任务返回章节笔记页链接")
+        ok(
+            note_req["items"] and "task=" in note_req["items"][0]["href"] and "open=first" in note_req["items"][0]["href"],
+            "笔记要求返回可点击的任务分组链接",
+        )
+        ok(
+            note_req.get("group_href") and all(it["href"] == note_req["group_href"] for it in note_req["items"]),
+            "笔记章节归入同一任务分组链接",
+        )
+        note_links = [l for l in n_task["links"] if l["kind"] == "notes"]
+        ok(len(note_links) == 1 and note_links[0]["href"] == note_req["group_href"], "任务只返回一个学习笔记分组链接")
         svc.save_task_deliverable(conn, ntid, {"content": "学习备注：二分查找边界要写清楚", "link": ""})
         n_after_note = svc.get_task(conn, ntid)
         ok(not n_after_note["completed"] and n_after_note["note"].startswith("学习备注"), "保存备注不会自动完成任务")

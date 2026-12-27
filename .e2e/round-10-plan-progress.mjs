@@ -254,7 +254,7 @@ try {
   await waitFor(`document.querySelector('.task-detail-title')?.innerText.includes(${JSON.stringify(titles.notes)}) && !!document.querySelector('#task-note-form')`, '任务详情打开');
   const modalText = await ev(`document.querySelector('.modal').innerText`);
   assert(modalText.includes('完成进度') && modalText.includes('无需额外提交交付物'), '任务详情缺少进度或自动判定提示');
-  assert(await ev(`!!document.querySelector('.modal a[href="#/knowledge?chapter=4"]')`), '笔记任务缺少章节笔记链接');
+  assert(await ev(`!!document.querySelector('.modal a[href*="#/knowledge?"][href*="task="]')`), '笔记任务缺少学习笔记分组链接');
   await ev(`(() => {
     const ta = document.querySelector('#task-note-content');
     ta.value = 'E2E 学习备注：先理解 PV 操作与信号量，再整理错题。';
@@ -271,7 +271,7 @@ try {
   log('任务备注保存（不影响自动判定）通过');
 
   /* 3. 从任务详情链接进入章节笔记并勾选，自动完成笔记任务 */
-  await click('.modal a[href="#/knowledge?chapter=4"]');
+  await click('.modal a[href*="#/knowledge?"][href*="task="]');
   await waitFor(`location.hash.includes('/knowledge') && !!document.querySelector('.notes-panel .chapter-note-check[data-chapter-id="4"]') && !!document.querySelector('#kpResults .kp-card')`, '知识点页章节笔记面板加载');
   await click('.chapter-note-check[data-chapter-id="4"]');
   let chapterDone = false;

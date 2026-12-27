@@ -19,6 +19,7 @@ const state = {
   wrongDecisions: {},
   kpFilters: { chapter_id: '', status: '', search: '' },
   kpItems: [],
+  kpGroup: null,
   kpSeq: 0,
   docFilters: { doc_type: '', search: '' },
   docSeq: 0,
@@ -398,6 +399,7 @@ async function resolveRoute() {
   const { segs, query } = parseLocation();
   const page = segs[0] || 'dashboard';
   state.currentPage = page;
+  if (page !== 'knowledge') state.kpGroup = null;
   state.sessionFrom = page === 'session' ? (query.from || '') : '';
   const navMap = { dashboard: 'dashboard', papers: 'papers', questions: 'questions', wrong: 'wrong', knowledge: 'knowledge', documents: 'documents', ai: 'ai', plans: 'plans', history: 'history', settings: 'settings', session: 'papers' };
   setActiveNav(navMap[page] || 'dashboard');

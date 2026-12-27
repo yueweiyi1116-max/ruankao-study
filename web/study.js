@@ -50,12 +50,17 @@ function findPhase(planId, phaseId) {
    7. 知识点
    ========================================================= */
 async function renderKnowledge(seq, query) {
-  if (query && query.chapter) state.kpFilters.chapter_id = String(query.chapter);
   try {
     const chaptersRes = await api('/api/chapters');
     if (!isCurrent(seq)) return;
     state.chapters = chaptersRes.items || state.chapters || [];
   } catch (e) { /* keep cached chapters */ }
+  if (query && query.task) {
+    await renderKnowledgeGroup(seq, query);
+    return;
+  }
+  state.kpGroup = null;
+  if (query && query.chapter) state.kpFilters.chapter_id = String(query.chapter);
   const f = state.kpFilters;
   setHeader('知识点', '知识点与学习笔记', `<button class="btn primary sm" data-action="new-knowledge">新建知识点</button>`);
   const chapterOptions = chapterSelectOptions(f.chapter_id, '全部章节');
@@ -97,6 +102,10 @@ async function renderKnowledge(seq, query) {
   $('#kpSearch').addEventListener('input', debounce(onChange, 320));
   $('#kpChapter').addEventListener('change', onChange);
   $('#kpStatus').addEventListener('change', onChange);
+  bindChapterNoteToggles();
+  await loadKnowledgeResults(seq);
+}
+function bindChapterNoteToggles() {
   $$('.chapter-note-check', viewEl()).forEach((cb) => cb.addEventListener('change', async () => {
     const cid = Number(cb.dataset.chapterId);
     const completed = cb.checked;
@@ -113,7 +122,103 @@ async function renderKnowledge(seq, query) {
       toast(err.message, 'error');
     }
   }));
-  await loadKnowledgeResults(seq);
+}
+function knowledgeCardsHtml(items) {
+  return `<div class="kp-grid">${items.map((k) => `
+    <div class="card kp-card" data-action="view-knowledge" data-id="${k.id}">
+      <div class="kp-card-head">
+        <div class="kp-title">${esc(k.title)}</div>
+        ${masteryBadge(k.mastery_status)}
+      </div>
+      <div class="kp-excerpt">${esc(k.summary || (k.content || '').slice(0, 160) || '暂无摘要')}</div>
+      ${(k.tags || []).length ? `<div class="chip-row">${(k.tags || []).slice(0, 4).map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}
+      <div class="kp-foot">
+        <span>${esc(k.chapter_name || '未分类')}</span>
+        <span>${esc(IMPORTANCE_LABEL[k.importance] || k.importance || '')}</span>
+      </div>
+    </div>`).join('')}</div>`;
+}
+async function renderKnowledgeGroup(seq, query) {
+  const taskId = Number(query.task);
+  setHeader('知识点', '今日任务学习笔记', `<a class="btn ghost sm" href="#/knowledge">全部知识点</a><button class="btn primary sm" data-action="new-knowledge">新建知识点</button>`);
+  if (!Number.isInteger(taskId) || taskId <= 0) {
+    viewEl().innerHTML = `<div class="card card-pad"><div class="empty"><div class="empty-mark">∅</div>无效的任务学习笔记分组。<div style="margin-top:12px"><a class="btn primary sm" href="#/knowledge">返回全部知识点</a></div></div></div>`;
+    return;
+  }
+  try {
+    const task = await api(`/api/tasks/${taskId}`);
+    if (!isCurrent(seq)) return;
+    const notesReq = (task.requirements || []).find((r) => r.code === 'notes');
+    const chapterItems = Array.isArray(notesReq?.items) ? notesReq.items : [];
+    const chapterIds = [...new Set(chapterItems.map((it) => Number(it.chapter_id)).filter((id) => id > 0))];
+    if (!chapterIds.length) {
+      state.kpItems = [];
+      state.kpGroup = null;
+      viewEl().innerHTML = `<div class="card card-pad"><div class="empty"><div class="empty-mark">∅</div>「${esc(task.title || '')}」没有关联的学习笔记章节。<div style="margin-top:12px"><a class="btn primary sm" href="#/plans">查看学习计划</a></div></div></div>`;
+      return;
+    }
+    const pages = await Promise.all(chapterIds.map((cid) => api(`/api/knowledge?chapter_id=${cid}`)));
+    if (!isCurrent(seq)) return;
+    const items = [];
+    const seen = new Set();
+    for (const page of pages) {
+      for (const k of (page.items || [])) {
+        const kid = Number(k.id);
+        if (!seen.has(kid)) { seen.add(kid); items.push(k); }
+      }
+    }
+    const byChapter = new Map(chapterItems.map((it) => [Number(it.chapter_id), it]));
+    const groupChapters = chapterIds.map((cid) => {
+      const ch = (state.chapters || []).find((c) => Number(c.id) === cid);
+      const item = byChapter.get(cid) || {};
+      return {
+        ...(ch || {}), id: cid,
+        name: (ch && ch.name) || item.name || `章节 ${cid}`,
+        notes_completed: ch ? !!ch.notes_completed : !!item.completed,
+      };
+    });
+    const notesDone = groupChapters.filter((c) => c.notes_completed).length;
+    state.kpItems = items;
+    state.kpGroup = {
+      task_id: taskId,
+      task_title: task.title || `任务 #${taskId}`,
+      chapter_ids: chapterIds,
+      total: items.length,
+    };
+    const groupTitle = task.title || `任务 #${taskId}`;
+    const notesPanel = `<div class="card card-pad notes-panel kp-group-head" style="margin-bottom:14px">
+      <div class="section-title" style="margin:0 0 8px">
+        <h2 style="font-size:16px">学习笔记分组 · ${esc(groupTitle)}</h2>
+        <span class="sub">本任务 ${items.length} 个知识点 · 已完成 ${notesDone}/${groupChapters.length} 章笔记</span>
+      </div>
+      <div class="kp-group-summary">对应章节：${groupChapters.map((c) => esc(c.name)).join('、')} <span class="tiny muted"> · 打开后按此顺序浏览本组知识点</span></div>
+      <div class="notes-grid" style="margin-top:10px">${groupChapters.map((c) => `
+        <label class="notes-item ${c.notes_completed ? 'done' : ''}">
+          <input type="checkbox" class="chapter-note-check" data-chapter-id="${c.id}" ${c.notes_completed ? 'checked' : ''}>
+          <span class="notes-item-main">
+            <span class="notes-item-name">${esc(c.name)}</span>
+            <span class="tiny muted">${Number(c.note_count) || 0} 篇笔记 · ${Number(c.knowledge_count) || 0} 知识点</span>
+          </span>
+        </label>`).join('')}</div>
+      <div class="task-links" style="margin-top:10px">
+        ${items.length ? `<button class="btn primary sm" data-action="view-knowledge" data-id="${items[0].id}">查看本组第一个知识点</button>` : ''}
+        <a class="btn ghost sm" href="#/knowledge">查看全部知识点</a>
+      </div>
+    </div>`;
+    const cards = items.length
+      ? `<div class="section-title"><h2>本组知识点目录</h2><span class="sub">共 ${items.length} 条 · 按计划章节顺序排列</span></div>${knowledgeCardsHtml(items)}`
+      : `<div class="card card-pad"><div class="empty"><div class="empty-mark">∅</div>该任务对应的章节暂时还没有收录知识点，可以先勾选章节笔记完成，或去资料页查看原文档。</div></div>`;
+    viewEl().innerHTML = `${notesPanel}<div id="kpResults">${cards}</div>`;
+    bindChapterNoteToggles();
+    if (query.open === 'first' && items.length) {
+      history.replaceState(null, '', `#/knowledge?chapter=${chapterIds[0]}&task=${taskId}`);
+      await openKnowledgeViewer(items[0].id);
+    }
+  } catch (err) {
+    if (!isCurrent(seq)) return;
+    setHeader('知识点', '今日任务学习笔记', `<a class="btn ghost sm" href="#/knowledge">全部知识点</a>`);
+    viewEl().innerHTML = errorPanel(err);
+  }
 }
 async function loadKnowledgeResults(seq) {
   if (!isCurrent(seq)) return;
@@ -127,20 +232,7 @@ async function loadKnowledgeResults(seq) {
       box.innerHTML = `<div class="card card-pad"><div class="empty"><div class="empty-mark">∅</div>没有符合条件的知识点。<br>可以调整筛选条件，或者新建一条知识点笔记。</div></div>`;
       return;
     }
-    const cards = data.items.map((k) => `
-      <div class="card kp-card" data-action="view-knowledge" data-id="${k.id}">
-        <div class="kp-card-head">
-          <div class="kp-title">${esc(k.title)}</div>
-          ${masteryBadge(k.mastery_status)}
-        </div>
-        <div class="kp-excerpt">${esc(k.summary || (k.content || '').slice(0, 160) || '暂无摘要')}</div>
-        ${(k.tags || []).length ? `<div class="chip-row">${(k.tags || []).slice(0, 4).map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}
-        <div class="kp-foot">
-          <span>${esc(k.chapter_name || '未分类')}</span>
-          <span>${esc(IMPORTANCE_LABEL[k.importance] || k.importance || '')}</span>
-        </div>
-      </div>`).join('');
-    box.innerHTML = `<div class="section-title"><h2>知识点目录</h2><span class="sub">共 ${data.total} 条 · 点击卡片查看正文</span></div><div class="kp-grid">${cards}</div>`;
+    box.innerHTML = `<div class="section-title"><h2>知识点目录</h2><span class="sub">共 ${data.total} 条 · 点击卡片查看正文</span></div>${knowledgeCardsHtml(data.items)}`;
   } catch (err) {
     const box = $('#kpResults');
     if (box) box.innerHTML = errorPanel(err);
@@ -151,9 +243,10 @@ async function openKnowledgeViewer(id) {
   const seq = ++kpViewerSeq;
   const kp = await api(`/api/knowledge/${id}`);
   if (seq !== kpViewerSeq) return;
+  const inGroup = !!state.kpGroup;
   let list = Array.isArray(state.kpItems) ? state.kpItems : [];
   let idx = list.findIndex((item) => Number(item.id) === Number(kp.id));
-  if (idx < 0) {
+  if (idx < 0 && !inGroup) {
     try {
       const all = await api('/api/knowledge');
       if (seq !== kpViewerSeq) return;
@@ -165,10 +258,16 @@ async function openKnowledgeViewer(id) {
   const prev = total > 1 && idx >= 0 ? list[(idx - 1 + total) % total] : null;
   const next = total > 1 && idx >= 0 ? list[(idx + 1) % total] : null;
   const hasFilter = !!(state.kpFilters.search || state.kpFilters.chapter_id || state.kpFilters.status);
+  const contextLabel = inGroup ? '本任务分组' : (hasFilter ? '当前筛选' : '');
+  const groupContext = inGroup ? `<div class="kp-group-context">
+    <span class="badge">学习笔记分组</span>
+    <span class="kp-group-title">${esc(state.kpGroup.task_title || '')}</span>
+    <span class="tiny muted">共 ${total} 个知识点，按计划章节顺序</span>
+  </div>` : '';
   const nav = total > 0 && idx >= 0 ? `
     <div class="kp-nav" aria-label="知识点切换">
       <button type="button" class="btn soft sm" data-action="kp-nav" data-id="${prev ? prev.id : ''}" ${prev ? '' : 'disabled'} title="${prev ? esc('上一条：' + prev.title) : '没有上一条'}">← 上一条</button>
-      <span class="kp-nav-pos">第 ${idx + 1} / ${total} 条${hasFilter ? ' · 当前筛选' : ''}</span>
+      <span class="kp-nav-pos">第 ${idx + 1} / ${total} 条${contextLabel ? ' · ' + contextLabel : ''}</span>
       <button type="button" class="btn soft sm" data-action="kp-nav" data-id="${next ? next.id : ''}" ${next ? '' : 'disabled'} title="${next ? esc('下一条：' + next.title) : '没有下一条'}">下一条 →</button>
     </div>` : '';
   api(`/api/knowledge/${id}`, { method: 'PUT', body: { mark_viewed: true } }).catch(() => {});
@@ -176,6 +275,7 @@ async function openKnowledgeViewer(id) {
     `<button class="btn ${kp.mastery_status === k ? 'primary' : 'soft'} sm" data-action="set-kp-status" data-id="${kp.id}" data-status="${k}">${v}</button>`).join('');
   const body = kp.content ? mdToHtml(kp.content) : `<p class="muted">这条知识点还没有正文内容，点击“编辑”补充。</p>`;
   openModal(kp.title, `
+    ${groupContext}
     ${nav}
     <div class="btn-row" style="flex-wrap:wrap;margin-bottom:10px">
       <span class="badge">${esc(kp.chapter_name || '未分类')}</span>
@@ -509,6 +609,10 @@ function taskRequirementsHtml(t) {
 function taskReqItemsHtml(r) {
   const items = Array.isArray(r.items) ? r.items : [];
   if (r.code !== 'notes' || !items.length) return '';
+  const groupHref = r.group_href || ((new Set(items.map((it) => it.href).filter(Boolean)).size === 1) ? (items.find((it) => it.href)?.href || '') : '');
+  if (groupHref) {
+    return `<span class="task-req-items">${items.map((it) => `<span class="task-req-chip ${it.completed ? 'met' : ''}">${it.completed ? '✓' : '○'} ${esc(it.name || '')}</span>`).join('')}<span class="task-req-chip"><a href="${esc(groupHref)}" data-close-on-nav="1">查看本组笔记</a></span></span>`;
+  }
   return `<span class="task-req-items">${items.map((it) => `<span class="task-req-chip ${it.completed ? 'met' : ''}">${it.completed ? '✓' : '○'} ${esc(it.name || '')}${it.href ? ` <a href="${esc(it.href)}" data-close-on-nav="1">查看笔记</a>` : ''}</span>`).join('')}</span>`;
 }
 function taskProgressHtml(t) {

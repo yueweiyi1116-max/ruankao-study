@@ -1712,10 +1712,21 @@ def _notes_requirement(conn: sqlite3.Connection, cids: list[int], row: sqlite3.R
             cids,
         ).fetchall()
         rows = sorted(rows, key=lambda r: (int(r["sort_order"] or 0), int(r["id"])))
+    task_id = None
+    if row is not None:
+        try:
+            task_id = int(row["id"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            task_id = None
+    first_cid = int(rows[0]["id"]) if rows else None
+    group_href = (
+        f"#/knowledge?chapter={first_cid}&task={task_id}&open=first"
+        if task_id and first_cid else ""
+    )
     items = [{
         "chapter_id": int(r["id"]), "name": str(r["name"] or ""),
         "completed": bool(r["notes_completed"]), "completed_at": r["notes_completed_at"],
-        "href": f"#/knowledge?chapter={int(r['id'])}",
+        "href": group_href or f"#/knowledge?chapter={int(r['id'])}",
     } for r in rows]
     total = len(items)
     done = sum(1 for it in items if it["completed"])
@@ -1731,7 +1742,8 @@ def _notes_requirement(conn: sqlite3.Connection, cids: list[int], row: sqlite3.R
     return {
         "code": "notes", "label": "学习笔记", "text": text,
         "met": met, "blocked": blocked, "ratio": round(done / total, 3) if total else 0.0,
-        "detail": detail, "items": items, "completed_count": done, "total_count": total,
+        "detail": detail, "items": items, "group_href": group_href,
+        "completed_count": done, "total_count": total,
     }
 
 
@@ -1930,10 +1942,22 @@ def _task_links(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any]
     codes = {r["code"] for r in ev["requirements"]}
     notes_req = next((r for r in ev["requirements"] if r.get("code") == "notes"), None)
     if "notes" in codes and notes_req:
-        for item in notes_req.get("items", []):
+        note_items = notes_req.get("items", [])
+        if note_items:
+            names = [str(item.get("name") or "").strip() for item in note_items]
+            label = (
+                f"学习笔记 · {names[0]}"
+                if len(names) == 1 else f"学习笔记 · {len(names)} 章分组"
+            )
+            href = (
+                notes_req.get("group_href")
+                or note_items[0].get("href")
+                or f"#/knowledge?chapter={note_items[0]['chapter_id']}"
+            )
             links.append({
-                "label": f"学习笔记 · {item['name']}", "href": f"#/knowledge?chapter={item['chapter_id']}",
-                "kind": "notes", "chapter_id": item["chapter_id"],
+                "label": label, "href": href, "kind": "notes",
+                "chapter_ids": [item["chapter_id"] for item in note_items],
+                "chapter_id": note_items[0]["chapter_id"] if len(note_items) == 1 else None,
             })
     if "test" in codes:
         tinfo = ev.get("test") or {}

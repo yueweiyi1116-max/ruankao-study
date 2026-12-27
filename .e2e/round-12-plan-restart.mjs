@@ -165,7 +165,7 @@ try {
   assert(todayText.includes('72%') && todayText.includes('11%'), '今日任务未显示核验进度');
   const tonightLinks = await ev(`Array.from((${TODAY_CARD}).querySelectorAll('.task-mini-rich')).flatMap(e => Array.from(e.querySelectorAll('a')).map(a => a.getAttribute('href')))`);
   assert(tonightLinks.includes('#/papers?paper=4'), '今日任务缺少摸底套卷链接');
-  assert(tonightLinks.includes('#/knowledge?chapter=1'), '今日任务缺少章节笔记链接');
+  assert(tonightLinks.some((href) => href.includes('#/knowledge?chapter=1') && href.includes('task=104')), '今日任务缺少学习笔记分组链接');
   assert(tonightLinks.includes('#/papers?paper=5'), '今日任务缺少章节测试链接');
   assert(await ev(`Boolean((${TODAY_CARD})?.querySelector('[data-action="open-task"][data-id="104"]'))`), '今日任务缺少任务详情入口');
   await ev(`(${TODAY_CARD}).querySelector('[data-action="open-task"][data-id="104"]').click()`);
