@@ -594,10 +594,19 @@ async function renderPlans(seq) {
 }
 function taskRuleBadge(t) {
   if (t.completed) return '<span class="badge green">已达标 · 自动勾选</span>';
-  if (t.rule_status === 'blocked') return '<span class="badge orange">待补充条件</span>';
+  if (t.rule_status === 'blocked') {
+    const label = t.blocked_label || '待补充条件';
+    return `<span class="badge orange" title="${esc(t.blocked_reason || '')}">${esc(label)}</span>`;
+  }
   if (t.rule_status === 'met') return '<span class="badge green">条件已满足</span>';
   if (t.rule && t.rule.kind === 'manual') return '<span class="badge gray">手动确认</span>';
   return `<span class="badge gold">${esc(t.rule_label || '进行中')}</span>`;
+}
+function taskAdaptBadge(t) {
+  if (t.test_info && t.test_info.adjusted_questions) {
+    return '<span class="badge gold" title="题库可用题量少于原定目标，已自动降低题量要求">已按可用题量调整</span>';
+  }
+  return '';
 }
 function taskRequirementsHtml(t) {
   const reqs = t.requirements || [];
@@ -647,7 +656,7 @@ function taskRowHtml(t) {
   return `<div class="task-row ${t.completed ? 'done' : ''}">
     <input type="checkbox" class="task-check" ${t.completed ? 'checked' : ''} ${isAuto ? 'disabled' : ''} data-action="toggle-task" data-task-id="${t.id}" data-completed="${t.completed ? '1' : '0'}" title="${isAuto ? '自动判定任务：达标后系统会自动勾选' : '手动确认任务'}" aria-label="完成任务">
     <div class="task-main">
-      <div class="task-title-line"><div class="task-title">${esc(t.title)}</div>${taskRuleBadge(t)}</div>
+      <div class="task-title-line"><div class="task-title">${esc(t.title)}</div>${taskRuleBadge(t)}${taskAdaptBadge(t)}</div>
       ${t.description ? `<div class="task-desc">${esc(t.description)}</div>` : ''}
       <div class="task-meta">${meta.join('')}</div>
       ${taskProgressHtml(t)}
@@ -890,7 +899,7 @@ async function openTaskDetail(taskId) {
   const html = `
     <div class="task-detail-top">
       <div class="task-detail-title">${esc(task.title)}</div>
-      <div class="btn-row">${taskRuleBadge(task)}<span class="badge gray">${esc(task.type_label || '')}</span>${task.chapter_name ? `<span class="badge">${esc(task.chapter_name)}</span>` : ''}</div>
+      <div class="btn-row">${taskRuleBadge(task)}${taskAdaptBadge(task)}<span class="badge gray">${esc(task.type_label || '')}</span>${task.chapter_name ? `<span class="badge">${esc(task.chapter_name)}</span>` : ''}</div>
     </div>
     ${task.description ? `<p class="task-detail-desc">${esc(task.description)}</p>` : ''}
     <div class="task-meta"><span class="badge gray">计划日期 ${fmtDateFull(task.task_date)}</span>${task.estimated_minutes ? `<span class="tiny muted">预计 ${task.estimated_minutes} 分钟</span>` : ''}${task.completed_at ? `<span class="tiny muted">完成于 ${fmtDateTime(task.completed_at)}</span>` : ''}</div>
@@ -924,6 +933,7 @@ async function openTaskDetail(taskId) {
             <div class="field"><label>指定套卷（可选）</label><select class="select" id="rule-paper">${paperOpts}</select></div>
           </div>
           <label class="check-inline" style="margin-top:8px"><input type="checkbox" id="rule-require-paper" ${rule.require_paper ? 'checked' : ''}> 必须完成一张套卷（未指定时自动选最大套卷）</label>
+          <label class="check-inline" style="margin-top:8px"><input type="checkbox" id="rule-allow-auto-adapt" ${rule.allow_auto_adapt ? 'checked' : ''}> 题库不足时按可用题量自动调整（关闭后题量不足将提示待导入）</label>
         </div>
         <div class="grade-hint" style="margin-top:8px">笔记：在“知识点”页逐章勾选完成；测试：任意一次满足条件即达标，以最佳成绩为准；笔记 + 测试：两个条件都达标才会自动勾选；错题回炉：清空任务日到期的错题后自动勾选。任一条件不再满足时，任务会自动恢复为未完成。</div>
         <div class="modal-actions"><button type="button" class="btn" data-close-modal>取消</button><button type="submit" class="btn primary">保存完成条件</button></div>
@@ -975,6 +985,7 @@ async function submitTaskRuleForm(form) {
     const paperVal = $('#rule-paper').value;
     rule.paper_id = paperVal ? Number(paperVal) : null;
     rule.require_paper = $('#rule-require-paper').checked;
+    rule.allow_auto_adapt = $('#rule-allow-auto-adapt').checked;
     rule.chapter_ids = cids;
   }
   try {

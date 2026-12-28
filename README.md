@@ -271,10 +271,11 @@ Get-Content ..\资料\bundle.json -Raw -Encoding UTF8 | python backend\ingest_cl
 
 旧版 `knowledge` / `deliverable` 或带 `deliverable_required` 的规则在启动、同步和重算时会自动迁移为新的 `notes` / `test` / `combo` / `wrong` / `manual` 判定。原 65 任务的四阶段计划已于 2026-12-27 替换为 115 任务的重启版基线（涵盖 12 章、至 2027-05-22；四阶段为 72 / 25 / 12 / 6 个任务，其中测试任务 86 个、笔记+测试组合 28 个、考前手动确认 1 个）；重启前的数据库保存在 `data/study_before_plan_restart_20261227_201756.db`，历史作答与错题记录保留。学习备注/心得和可选链接保存在任务备注中（接口兼容 `/api/tasks/{id}/note` 与旧 `/deliverable` 别名），只作为个人记录，不参与完成任务判定。
 
-**资料不足时的自动适配**：
-- 计划任务关联章节暂时没有学习笔记/知识点时，仍可通过知识点的章节笔记勾选（或测试任务按可用题量）完成；不会要求用户提交交付物，也不会因此永久阻塞。
-- 测试任务要求的题量大于题库当前可用题量时，会自动按可用题量判定并保留达标得分率，例如「完成 ≥3 题且得分率 ≥60%」并注明原计划题量；补题后在新建或重算规则时仍以配置题量为准。
-- 计划任务进度以有效完成条件为准；任务详情会说明每项条件是否达标及当前实际进度。
+**题量不足：默认严格阻塞，可显式允许按可用题量适配（P1-3）**：
+- 新建或导入的测试 / 组合任务默认严格模式（`allow_auto_adapt=false`）：当关联范围可用题量小于要求题量时，任务返回 `rule_status=blocked`，`blocked_reason` 明确给出“题库不足，待导入：当前 N 题 / 需要 M 题”，顶层 `blocked_label` 为“题库不足，待导入 N/M”，同时带 `blocked_code=question_bank_insufficient` 与 `shortage={available, required}`。任务卡与详情显示该徽标和具体原因，不显示“开始测试”，自动判定的任务也不能被手动勾选完成；补题入库后下一次同步会自动重新判定。
+- 在任务详情「调整自动完成条件（高级）」勾选“题库不足时按可用题量自动调整”并保存后，规则写入 `allow_auto_adapt=true`：题量不足时降为当前可用题量并按原得分率目标判定，条件文本注明“已按可用题量调整：当前题库可用 N 题，原计划 ≥M 题”，任务卡与详情顶部显示“已按可用题量调整”徽标；取消勾选并保存后恢复严格阻塞。
+- 旧 115 任务重启版基线为兼容原有行为，`source=baseline` 且规则未显式带该字段的测试 / 组合任务按允许适配处理，并在同步/回填规则时显式写入 `allow_auto_adapt=true`，不重置任何已有完成状态；新任务、新导入规则和未显式指定的规则默认严格。计划任务关联章节暂无学习笔记/知识点时仍可在知识点页补勾章节笔记，不要求提交交付物；笔记 / 错题 / 手动任务保持原语义。
+- 任务接口返回 `blocked_reason`、`blocked_label`、`blocked_code`、`shortage`，以及 `test_info.allow_auto_adapt / adjusted_questions / min_questions / planned_min_questions`；计划任务进度以有效完成条件为准，任务详情会说明每项条件是否达标及当前实际进度。
 
 任务详情页的「开始测试」会按规则自动创建对应章节/题量的答题会话并关联 `task_id`；章节笔记勾选 `PUT /api/chapters/{id}/notes`、交卷、自评分/改分、删除记录、错题增删改（含批量移出）后，后端都会重新计算任务状态与阶段门禁。`GET /api/plans/{id}` 返回任务的 `rule`、`requirements`、`progress`、`links`、`note` 及阶段的 `status`、`criteria`、`notes_done`、`notes_total`、`test_avg`、`requirement_summary`；`GET /api/tasks/{id}` 查看单个任务，`PUT /api/tasks/{id}/note` 保存学习备注，`POST /api/tasks/{id}/test` 直接创建该任务的章节测试会话，`POST /api/plans/sync` 手动重算。
 
@@ -386,7 +387,7 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
   python -m pytest -q
   ```
 
-  每个用例使用独立临时数据库（由内置基线计划 + `fixtures/demo_bundle.json` 构建）、空源目录和随机端口启动被测服务，不依赖 8765 开发服务，也不会触碰生产 `data/study.db`。本地实测：`27 passed, 9 skipped`（Python 19 个 + 浏览器 MJS 8 个通过；9 个生产基线专属脚本 `round-04`、`round-05`、`round-06`、`round-10`、`round-12`、`round-13`、`round-16`、`round-17`、`round-18` 因断言依赖生产题库/历史归档/多路由/今日任务与到期错题等数据而在 fixture 模式下显式 skip，可使用 `STUDY_BASE_URL` 指向对应服务手动运行）。
+  每个用例使用独立临时数据库（由内置基线计划 + `fixtures/demo_bundle.json` 构建）、空源目录和随机端口启动被测服务，不依赖 8765 开发服务，也不会触碰生产 `data/study.db`。本地实测：`33 passed, 9 skipped`（20 个 E2E 脚本 + 13 个计划同步/规则适配单元测试通过；9 个生产基线专属脚本 `round-04`、`round-05`、`round-06`、`round-10`、`round-12`、`round-13`、`round-16`、`round-17`、`round-18` 因断言依赖生产题库/历史归档/多路由/今日任务与到期错题等数据而在 fixture 模式下显式 skip，可使用 `STUDY_BASE_URL` 指向对应服务手动运行）。
 
   GitHub Actions 工作流 `.github/workflows/ci.yml` 在 `windows-latest` 上使用 Python 3.12、Node 22 与系统自带 Edge 执行同一命令；首次 push 后可在仓库 Actions 页面查看远端运行结果。CI 只读取仓库内 fixtures，不需要真实 API Key。
 
@@ -419,8 +420,9 @@ AI 答疑是可选功能，不配置密钥时不影响本地刷题、错题、�
 - 错题批量移出后端测试 `.e2e/test-wrong-bulk-remove.py` 通过（临时数据库，19 项断言）：只移出指定会话中答对且仍在错题本内的题，答错题与普通题不受影响，作答记录保留，重复调用幂等，缺失或不存在会话的参数校验正确。
 - 任务完成庆祝与错题批量移出浏览器测试 `.e2e/round-17-task-celebrate.mjs` 通过：临时今日任务勾选完成后出现全完成横幅与庆祝提示；本次错题测试中 2 道答对题可一键全部移出，确认框可取消，确认后批量区变为完成态、单题框同步更新、错题计数恢复，测试后清理临时任务、会话与合成错题。截图见 `docs/ui-today-complete.png`、`docs/ui-wrong-bulk-remove.png`、`docs/ui-wrong-bulk-done.png`。
 - 错题回炉自动判定测试 `.e2e/test-wrong-rule.py` 通过（临时数据库，21 项断言）：`wrong` 规则未清空到期题时不勾选且拒绝手动勾选；标记已掌握后自动勾选、入口题数变为 0；重置错题后自动恢复未完成；移出错题本后自动完成；重新加入并到期后恢复未完成；未来日期任务不提前完成；未提供 rule 的“错题回炉/到期”复习任务自动推断为 `wrong`。当前自动化计划 `2026-12-28.json` 中任务 #222 已由手动确认迁移为 `wrong`，并在到期错题清零后自动完成。
-- 工程收口（本轮验证）：`backend/services.py` 拆分为 `backend/services/` 分域包并统一事务边界；新增 `fixtures/demo_bundle.json`、`fixtures/README.md` 与 `run.py --fixtures/--no-import`、`ingest_cli.py --fixtures`；前端流式回答改为节流 + 冻结块/尾块增量渲染（思考过程和滚动行为不变）；`.e2e` 的 28 个脚本全部收口到 `pytest` 与 GitHub Actions，fixture 模式本地共 27 项通过、9 个生产基线专属脚本显式 skip；`LICENSE` 为 MIT。
+- 工程收口（本轮验证）：`backend/services.py` 拆分为 `backend/services/` 分域包并统一事务边界；新增 `fixtures/demo_bundle.json`、`fixtures/README.md` 与 `run.py --fixtures/--no-import`、`ingest_cli.py --fixtures`；前端流式回答改为节流 + 冻结块/尾块增量渲染（思考过程和滚动行为不变）；`.e2e` 的 29 个脚本全部收口到 `pytest` 与 GitHub Actions，fixture 模式本地共 33 项通过、9 个生产基线专属脚本显式 skip；`LICENSE` 为 MIT。
 - 计划同步性能优化（P1-1）测试 `tests/test_plan_sync.py` 通过（8 项）：首页/计划读路径使用 `plan_dirty`、`plan_synced_at`、`plan_synced_day` 与数据源时间戳守卫，数据未变时不获取写锁、不执行写语句；`sync_plan_progress` 复用任务规则求值缓存，阶段摘要不重复求值；计划同步写事务使用 `BEGIN IMMEDIATE` 串行化并支持并发二次检查；干净首页读取本地 trace 为 181 条 SQL / 0 次写操作（旧实现为 2593 条 / 20 次写操作），内部同步标记不会通过 `GET /api/settings` 暴露。
+- 题量严格阻塞与自动适配（P1-3）测试 `tests/test_plan_rule_adapt.py`（5 项）与浏览器 E2E `.e2e/round-19-rule-adapt.mjs` 通过：新任务默认严格，题库不足时返回 `blocked` 与“题库不足，待导入 5/10”及具体阻塞原因；任务卡不显示开始按钮且不能勾选；任务详情勾选“允许自动调整”保存后，题量由 10 自动适配为 5 并显示“已按可用题量调整”；取消勾选后恢复严格阻塞；旧基线缺省规则按允许适配兼容并显式回填且不改变完成状态。截图见 `docs/ui-plan-rule-strict.png`、`docs/ui-plan-rule-adapt.png`。
 
 常用验证命令：
 
@@ -449,6 +451,7 @@ node .e2e\round-15-ai-scroll-math.mjs
 node .e2e\round-16-wrong-due.mjs
 node .e2e\round-17-task-celebrate.mjs
 node .e2e\round-18-wrong-rule.mjs
+node .e2e\round-19-rule-adapt.mjs
 python .e2e\test-ai-backend.py
 python .e2e\test-ai-retrieval.py
 python .e2e\test-ai-stream.py
@@ -469,5 +472,5 @@ python .e2e\cleanup.py
 - 当前题库为现有 Markdown 资料的导入结果，AI 生成的题目/原文整理标注为资料内容，不等同于官方真题原文；如发现题目或解析问题，可在题库/知识点/资料页直接编辑修正。
 - 页面服务只监听 `127.0.0.1`，不对外网开放；请勿用公网暴露方式共享。
 - AI 答疑为可选功能：API Key 仅保存在本机 SQLite，但本机数据库文件本身未加密，请妥善保管 `data/study.db` 及备份文件。使用 AI 时，提问与上下文会通过 HTTPS/HTTP 发送到你配置的服务商。
-- 测试脚本 `.e2e/test-ai-backend.py`、`.e2e/test-ai-retrieval.py`、`.e2e/test-ai-stream.py`、`.e2e/test-ai-routes.py`、`.e2e/test-ai-thinking.py`、`.e2e/test-ai-evaluation.py`、`.e2e/test-plan-automation.py`、`.e2e/test-auto-plan-ingest.py`、`.e2e/test-wrong-due.py`、`.e2e/test-wrong-bulk-remove.py`、`.e2e/test-wrong-rule.py`、`.e2e/round-03-ai.mjs` 至 `.e2e/round-06-evaluation.mjs`、`.e2e/round-14-ai-stream.mjs` 及 `.e2e/round-15-ai-scroll-math.mjs` 使用本地模拟服务或临时数据库，不需要真实 API Key；其中 `round-14-ai-stream.mjs` 与 `round-15-ai-scroll-math.mjs` 会临时切换 AI 路由并在结束后恢复原生效路由。`.e2e/round-07-dock-resize.mjs`、`.e2e/round-08-dock-move.mjs` 只读取本地页面与服务健康接口，不修改题库或设置。`round-10-plan-progress.mjs` 通过运行中的本机服务创建临时计划/任务/测试会话并在结束后清理，执行时会短暂修改第 4 章笔记完成状态再恢复；`round-12-plan-restart.mjs` 会短暂修改第 1 章笔记完成状态、创建并清理临时错题/会话；`round-13-notes-group.mjs` 会临时创建一个今日计划/多章节任务并在结束后删除，执行时今日任务会短暂变为 3 项；`round-16-wrong-due.mjs` 会从首页点击错题回炉快速链接并在错题本创建一份今日到期复习会话，结束后删除；`round-17-task-celebrate.mjs` 会临时新增并删除一个今日手动任务、创建并清理一份临时错题测试会话与合成错题，结束后恢复今日任务与错题本计数；`round-18-wrong-rule.mjs` 会打开当前计划中的错题回炉任务详情并验证自动规则标签、说明与完成状态；请避免与其他用户操作同时运行。浏览器测试会自动恢复 AI 生效路由与设置并清理测试路由、测试会话。`round-05-routes.mjs` 使用独立的 Edge 调试端口与 profile，并在清理时通过 `taskkill /T` 关闭整个测试浏览器进程树。
+- 测试脚本 `.e2e/test-ai-backend.py`、`.e2e/test-ai-retrieval.py`、`.e2e/test-ai-stream.py`、`.e2e/test-ai-routes.py`、`.e2e/test-ai-thinking.py`、`.e2e/test-ai-evaluation.py`、`.e2e/test-plan-automation.py`、`.e2e/test-auto-plan-ingest.py`、`.e2e/test-wrong-due.py`、`.e2e/test-wrong-bulk-remove.py`、`.e2e/test-wrong-rule.py`、`.e2e/round-03-ai.mjs` 至 `.e2e/round-06-evaluation.mjs`、`.e2e/round-14-ai-stream.mjs` 及 `.e2e/round-15-ai-scroll-math.mjs` 使用本地模拟服务或临时数据库，不需要真实 API Key；其中 `round-14-ai-stream.mjs` 与 `round-15-ai-scroll-math.mjs` 会临时切换 AI 路由并在结束后恢复原生效路由。`.e2e/round-07-dock-resize.mjs`、`.e2e/round-08-dock-move.mjs` 只读取本地页面与服务健康接口，不修改题库或设置。`round-10-plan-progress.mjs` 通过运行中的本机服务创建临时计划/任务/测试会话并在结束后清理，执行时会短暂修改第 4 章笔记完成状态再恢复；`round-12-plan-restart.mjs` 会短暂修改第 1 章笔记完成状态、创建并清理临时错题/会话；`round-13-notes-group.mjs` 会临时创建一个今日计划/多章节任务并在结束后删除，执行时今日任务会短暂变为 3 项；`round-16-wrong-due.mjs` 会从首页点击错题回炉快速链接并在错题本创建一份今日到期复习会话，结束后删除；`round-17-task-celebrate.mjs` 会临时新增并删除一个今日手动任务、创建并清理一份临时错题测试会话与合成错题，结束后恢复今日任务与错题本计数；`round-18-wrong-rule.mjs` 会打开当前计划中的错题回炉任务详情并验证自动规则标签、说明与完成状态；`round-19-rule-adapt.mjs` 会临时创建一个题量严格/自动适配测试任务并在结束后删除（它在 fixture 下显示 5/10，在生产题库下会按实际可用题量动态计算 N/M）；请避免与其他用户操作同时运行。浏览器测试会自动恢复 AI 生效路由与设置并清理测试路由、测试会话。`round-05-routes.mjs` 使用独立的 Edge 调试端口与 profile，并在清理时通过 `taskkill /T` 关闭整个测试浏览器进程树。
 - 若修改了 `backend/server.py` 等后端代码，需要重启 `python run.py` 才会生效；仅修改前端静态文件刷新页面即可。

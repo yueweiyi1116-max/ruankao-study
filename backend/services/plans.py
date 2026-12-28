@@ -251,6 +251,9 @@ def _normalize_task_rule(conn: sqlite3.Connection, raw: Any, task_type: str, cha
         "min_score_pct": round(_clamp_float(raw.get("min_score_pct", 60), 0, 100, 60), 1),
         "session_mode": mode,
     }
+    if kind in ("test", "combo"):
+        # 默认严格模式：题库不足时阻塞并解释；仅接受自动适配的旧基线任务/手动勾选任务为 True。
+        rule["allow_auto_adapt"] = bool(raw.get("allow_auto_adapt", False))
     if fallback_active:
         rule["paper_fallback"] = paper_fallback
         rule["fallback_reason"] = fallback_reason
@@ -260,7 +263,12 @@ def _normalize_task_rule(conn: sqlite3.Connection, raw: Any, task_type: str, cha
 def _task_rule(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     raw = json_loads(row["rule_json"], {}) if row["rule_json"] else {}
     if isinstance(raw, dict) and raw.get("kind") in TASK_RULE_KINDS and "deliverable_required" not in raw:
-        return _normalize_task_rule(conn, raw, row["task_type"], row["chapter_id"], row["title"],
+        raw_for_norm = raw
+        if (str(row["source"] or "") == "baseline" and raw.get("kind") in ("test", "combo")
+                and "allow_auto_adapt" not in raw):
+            # 兼容旧基线：历史上“按可用题量适配”的任务显式视为已接受适配，由 _backfill_plan_rules 写回。
+            raw_for_norm = {**raw, "allow_auto_adapt": True}
+        return _normalize_task_rule(conn, raw_for_norm, row["task_type"], row["chapter_id"], row["title"],
                                     str(row["description"] or ""))
     return _infer_task_rule(conn, row["task_type"], row["chapter_id"], row["title"], str(row["description"] or ""))
 
@@ -327,6 +335,7 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
     minq = int(_clamp_float(rule.get("min_questions", 5), 1, 200, 5))
     planned_minq = minq
     adjusted = False
+    allow_auto_adapt = bool(rule.get("allow_auto_adapt", False))
     mode = str(rule.get("session_mode") or "practice")
     pid = _safe_int(rule.get("paper_id")) or None
     paper_fallback = str(rule.get("paper_fallback") or "")
@@ -349,8 +358,11 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
     available = 0
     blocked = False
     reason = ""
+    blocked_code = ""
+    shortage: dict[str, int] | None = None
     auto_paper_id = pid
     best: dict[str, Any] | None = None
+    rows: list[sqlite3.Row] = []
     try:
         min_date = str(row["task_date"] or "")
     except (KeyError, IndexError):
@@ -360,87 +372,104 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
         max_score = float(s["max_score"] or 0)
         return round(float(s["earned"] or 0) * 100 / max_score, 1) if max_score > 0 else 0.0
 
+    def mark_shortage() -> None:
+        nonlocal blocked, reason, blocked_code, shortage
+        blocked = True
+        shortage = {"available": int(available), "required": int(planned_minq)}
+        blocked_code = "question_bank_insufficient"
+        reason = f"题库不足，待导入：当前 {available} 题 / 需要 {planned_minq} 题"
+
+    def adapt_or_block() -> None:
+        """题量不足时：仅显式接受适配的规则按可用题量调整，否则阻塞并标记题库不足。"""
+        nonlocal minq, adjusted
+        if minq <= available:
+            return
+        if allow_auto_adapt and available > 0:
+            minq, adjusted = available, True
+        else:
+            mark_shortage()
+
     if pid:
         paper = conn.execute("SELECT id FROM papers WHERE id=?", (pid,)).fetchone()
         if not paper:
             blocked, reason = True, "关联的套卷不存在"
+            blocked_code = "missing_paper"
         else:
             available = int(conn.execute(
                 "SELECT COUNT(*) c FROM paper_questions pq JOIN questions q ON q.id=pq.question_id "
                 "WHERE pq.paper_id=? AND q.active=1", (pid,)
             ).fetchone()["c"] or 0)
-            if available > 0 and minq > available:
-                minq, adjusted = available, True
-            sql = (
-                "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,s.total_questions,s.total_score,s.earned_score "
-                "FROM quiz_sessions s WHERE s.status='completed' AND s.paper_id=?"
-            )
-            args: list[Any] = [pid]
-            if min_date:
-                sql += " AND substr(COALESCE(s.completed_at,s.started_at),1,10) >= ?"
-                args.append(min_date[:10])
-            rows = conn.execute(sql, args).fetchall()
-            candidates = []
-            for s in rows:
-                max_score = float(s["total_score"] or 0)
-                pct = round(float(s["earned_score"] or 0) * 100 / max_score, 1) if max_score > 0 else 0.0
-                if int(s["total_questions"] or 0) >= minq:
-                    candidates.append({
-                        "session_id": s["id"], "title": s["title"], "matched_count": int(s["total_questions"] or 0),
-                        "score_pct": pct, "completed_at": s["completed_at"] or s["started_at"], "mode": s["mode"],
-                    })
-            if candidates:
-                best = max(candidates, key=lambda x: (x["score_pct"], x["completed_at"] or ""))
+            adapt_or_block()
+            if not blocked:
+                sql = (
+                    "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,s.total_questions,s.total_score,s.earned_score "
+                    "FROM quiz_sessions s WHERE s.status='completed' AND s.paper_id=?"
+                )
+                args: list[Any] = [pid]
+                if min_date:
+                    sql += " AND substr(COALESCE(s.completed_at,s.started_at),1,10) >= ?"
+                    args.append(min_date[:10])
+                rows = conn.execute(sql, args).fetchall()
+                candidates = []
+                for s in rows:
+                    max_score = float(s["total_score"] or 0)
+                    pct = round(float(s["earned_score"] or 0) * 100 / max_score, 1) if max_score > 0 else 0.0
+                    if int(s["total_questions"] or 0) >= minq:
+                        candidates.append({
+                            "session_id": s["id"], "title": s["title"], "matched_count": int(s["total_questions"] or 0),
+                            "score_pct": pct, "completed_at": s["completed_at"] or s["started_at"], "mode": s["mode"],
+                        })
+                if candidates:
+                    best = max(candidates, key=lambda x: (x["score_pct"], x["completed_at"] or ""))
     elif require_paper:
         papers = conn.execute(
             "SELECT pq.paper_id, COUNT(*) cnt FROM paper_questions pq JOIN questions q ON q.id=pq.question_id "
             "WHERE q.active=1 GROUP BY pq.paper_id ORDER BY cnt DESC, pq.paper_id DESC"
         ).fetchall()
         available = max([int(p["cnt"]) for p in papers] or [0])
-        if available > 0 and minq > available:
-            minq, adjusted = available, True
-        if papers and int(papers[0]["cnt"]) >= minq:
-            auto_paper_id = int(papers[0]["paper_id"])
-        sql = (
-            "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,s.total_questions,s.total_score,s.earned_score "
-            "FROM quiz_sessions s WHERE s.status='completed' AND s.paper_id IS NOT NULL"
-        )
-        args = []
-        if min_date:
-            sql += " AND substr(COALESCE(s.completed_at,s.started_at),1,10) >= ?"
-            args.append(min_date[:10])
-        rows = conn.execute(sql, args).fetchall()
-        candidates = []
-        for s in rows:
-            if int(s["total_questions"] or 0) < minq:
-                continue
-            max_score = float(s["total_score"] or 0)
-            pct = round(float(s["earned_score"] or 0) * 100 / max_score, 1) if max_score > 0 else 0.0
-            candidates.append({
-                "session_id": s["id"], "title": s["title"], "matched_count": int(s["total_questions"] or 0),
-                "score_pct": pct, "completed_at": s["completed_at"] or s["started_at"], "mode": s["mode"],
-            })
-        if candidates:
-            best = max(candidates, key=lambda x: (x["score_pct"], x["completed_at"] or ""))
-        if available < minq:
-            blocked, reason = True, f"暂无 ≥{minq} 题的套卷（现有最大 {available} 题），请先组卷或导入套卷"
+        adapt_or_block()
+        if not blocked:
+            if papers and int(papers[0]["cnt"]) >= minq:
+                auto_paper_id = int(papers[0]["paper_id"])
+            sql = (
+                "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,s.total_questions,s.total_score,s.earned_score "
+                "FROM quiz_sessions s WHERE s.status='completed' AND s.paper_id IS NOT NULL"
+            )
+            args = []
+            if min_date:
+                sql += " AND substr(COALESCE(s.completed_at,s.started_at),1,10) >= ?"
+                args.append(min_date[:10])
+            rows = conn.execute(sql, args).fetchall()
+            candidates = []
+            for s in rows:
+                if int(s["total_questions"] or 0) < minq:
+                    continue
+                max_score = float(s["total_score"] or 0)
+                pct = round(float(s["earned_score"] or 0) * 100 / max_score, 1) if max_score > 0 else 0.0
+                candidates.append({
+                    "session_id": s["id"], "title": s["title"], "matched_count": int(s["total_questions"] or 0),
+                    "score_pct": pct, "completed_at": s["completed_at"] or s["started_at"], "mode": s["mode"],
+                })
+            if candidates:
+                best = max(candidates, key=lambda x: (x["score_pct"], x["completed_at"] or ""))
     else:
         if not cids:
             if paper_fallback:
                 blocked, reason = True, fallback_reason or "原套卷不可用，已降级为无套卷复习，请关联章节或重新选择套卷"
+                blocked_code = "paper_fallback"
             else:
                 blocked, reason = True, "尚未关联套卷或章节"
+                blocked_code = "missing_scope"
         else:
             marks = ",".join("?" for _ in cids)
             available = int(conn.execute(
                 f"SELECT COUNT(*) c FROM questions WHERE active=1 AND chapter_id IN ({marks})", cids
             ).fetchone()["c"] or 0)
-            if available == 0:
-                blocked, reason = True, "关联章节暂无可用题目，请先补充题库"
-                rows = []
+            if available <= 0:
+                mark_shortage()
             else:
-                if minq > available:
-                    minq, adjusted = available, True
+                adapt_or_block()
+            if not blocked:
                 date_sql = " AND substr(COALESCE(s.completed_at,s.started_at),1,10) >= ? " if min_date else " "
                 sql = (
                     "SELECT s.id,s.title,s.mode,s.completed_at,s.started_at,"
@@ -463,8 +492,6 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
                 })
             if candidates:
                 best = max(candidates, key=lambda x: (x["score_pct"], x["completed_at"] or ""))
-            if available < minq:
-                blocked, reason = True, f"题库目前可用 {available} 题，不足 {minq} 题；请先补题或调整条件"
 
     met = bool(best and best["score_pct"] >= target and best["matched_count"] >= minq) and not blocked
     ratio = 1.0 if met else (min(1.0, best["score_pct"] / target) if best and target > 0 else 0.0)
@@ -481,20 +508,26 @@ def _test_requirement(conn: sqlite3.Connection, rule: dict[str, Any], row: sqlit
         detail = f"{detail}；{fallback_reason}" if detail else fallback_reason
     text = f"完成 ≥{minq} 题且得分率 ≥{target}%"
     if adjusted:
-        text += f"（题库当前可用 {minq} 题，按可用题量调整；原计划 ≥{planned_minq} 题）"
+        text += f"（已按可用题量调整：当前题库可用 {minq} 题，原计划 ≥{planned_minq} 题）"
     req = {
         "code": "test", "label": "日常测试", "text": text,
         "met": met, "blocked": blocked, "ratio": ratio, "best": best,
         "detail": detail,
     }
+    if blocked:
+        req["blocked_reason"] = reason
+        if shortage:
+            req["shortage"] = shortage
     if paper_fallback:
         req["paper_fallback"] = paper_fallback
         req["fallback_reason"] = fallback_reason
     info = {
         "paper_id": auto_paper_id or None, "chapter_ids": cids, "min_questions": minq,
         "planned_min_questions": planned_minq, "adjusted_questions": adjusted,
+        "allow_auto_adapt": allow_auto_adapt,
         "min_score_pct": target, "session_mode": mode, "require_paper": require_paper,
         "available": available, "blocked": blocked, "reason": reason,
+        "blocked_code": blocked_code, "shortage": shortage,
         "can_start": not blocked, "best": best,
         "paper_fallback": paper_fallback or None, "fallback_reason": fallback_reason,
     }
@@ -553,10 +586,35 @@ def _evaluate_task_rule(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[s
     all_met = bool(reqs) and all(r["met"] for r in reqs)
     status = "met" if all_met else ("blocked" if any(r.get("blocked") for r in reqs) else "pending")
     label = {"met": "已达标", "pending": "进行中", "blocked": "待补充条件/题库不足"}.get(status, status)
+    blocked_reason = ""
+    blocked_label = ""
+    blocked_code = ""
+    shortage: dict[str, int] | None = None
+    if status == "blocked":
+        parts: list[str] = []
+        for r in reqs:
+            if not r.get("blocked"):
+                continue
+            msg = str(r.get("blocked_reason") or r.get("detail") or "").strip()
+            if msg and msg not in parts:
+                parts.append(msg)
+        blocked_reason = "；".join(parts)
+        if test_info and test_info.get("blocked"):
+            blocked_code = str(test_info.get("blocked_code") or "")
+            raw_shortage = test_info.get("shortage")
+            if blocked_code == "question_bank_insufficient" and isinstance(raw_shortage, dict):
+                shortage = {
+                    "available": int(raw_shortage.get("available") or 0),
+                    "required": int(raw_shortage.get("required") or 0),
+                }
+                blocked_label = f"题库不足，待导入 {shortage['available']}/{shortage['required']}"
+        if not blocked_label:
+            blocked_label = "待补充条件"
     return {
         "rule": rule, "requirements": reqs, "met": all_met, "status": status, "label": label,
         "percent": percent, "met_count": met_count, "requirement_count": len(reqs),
-        "test": test_info,
+        "test": test_info, "blocked_reason": blocked_reason, "blocked_label": blocked_label,
+        "blocked_code": blocked_code, "shortage": shortage,
     }
 
 
@@ -646,6 +704,10 @@ def _task_dict(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any] 
     d["rule_label"] = ev["label"]
     d["progress"] = {"percent": ev["percent"], "met_count": ev["met_count"], "requirement_count": ev["requirement_count"]}
     d["test_info"] = ev.get("test")
+    d["blocked_reason"] = ev.get("blocked_reason", "")
+    d["blocked_label"] = ev.get("blocked_label", "")
+    d["blocked_code"] = ev.get("blocked_code", "")
+    d["shortage"] = ev.get("shortage")
     if light:
         d["links"] = []
         d["deliverable"] = None
@@ -718,7 +780,12 @@ def _backfill_plan_rules(conn: sqlite3.Connection) -> None:
         changed = False
         for row in conn.execute("SELECT * FROM plan_tasks").fetchall():
             raw = json_loads(row["rule_json"], {}) if row["rule_json"] else {}
-            rule = _normalize_task_rule(conn, raw, row["task_type"], row["chapter_id"], row["title"],
+            raw_for_norm = raw
+            if (isinstance(raw, dict) and str(row["source"] or "") == "baseline"
+                    and raw.get("kind") in ("test", "combo") and "allow_auto_adapt" not in raw):
+                # 旧基线任务显式迁移为允许适配，不重置任何完成状态。
+                raw_for_norm = {**raw, "allow_auto_adapt": True}
+            rule = _normalize_task_rule(conn, raw_for_norm, row["task_type"], row["chapter_id"], row["title"],
                                         str(row["description"] or ""))
             if rule != raw:
                 conn.execute("UPDATE plan_tasks SET rule_json=? WHERE id=?", (json_dumps(rule), row["id"]))

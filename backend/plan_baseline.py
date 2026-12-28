@@ -48,6 +48,7 @@ def _test_rule(
         "kind": "test", "paper_id": paper_id, "require_paper": bool(require_paper),
         "chapter_ids": [int(x) for x in cids], "min_questions": int(min_questions),
         "min_score_pct": float(score), "session_mode": mode,
+        "allow_auto_adapt": True,
     }
 
 
@@ -59,6 +60,7 @@ def _combo_rule(
         "kind": "combo", "paper_id": paper_id, "require_paper": False,
         "chapter_ids": [int(x) for x in cids], "min_questions": int(min_questions),
         "min_score_pct": float(score), "session_mode": mode,
+        "allow_auto_adapt": True,
     }
 
 

@@ -1,4 +1,4 @@
-"""把 `.e2e` 下 28 个端到端脚本收口为 pytest 用例。
+"""把 `.e2e` 下 29 个端到端脚本收口为 pytest 用例。
 
 每个脚本通过 subprocess 运行（Python 脚本用当前解释器，MJS 用 node），并注入：
   STUDY_BASE_URL     -> 本用例独占的 fixture server
@@ -67,6 +67,7 @@ MJS_SCRIPTS = [
     "round-16-wrong-due.mjs",
     "round-17-task-celebrate.mjs",
     "round-18-wrong-rule.mjs",
+    "round-19-rule-adapt.mjs",
     "submit-confirm.mjs",
 ]
 
