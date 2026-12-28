@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import FIXTURES_DIR, SOURCE_DIR
-from .db import connect, json_dumps, log_import, now_ts
+from .db import connect, json_dumps, log_import, now_ts, set_setting
 from .seed import CHAPTERS
 
 CHAPTER_NAME_TO_ID = {name: cid for cid, name, *_ in CHAPTERS}
@@ -553,6 +553,7 @@ def import_all(
                     msg = f"{rel}: {type(exc).__name__}: {exc}"
                     stats["errors"].append(msg)
                     log_import(conn, rel, kind, "error", {"error": msg}, msg)
+        set_setting(conn, "plan_dirty", "1")
         conn.commit()
         log_import(conn, str(src), "import_all", "ok" if not stats["errors"] else "partial", stats)
         conn.commit()
@@ -803,6 +804,7 @@ def ingest_bundle(bundle: dict[str, Any], conn: sqlite3.Connection | None = None
                 stats["plans"] += 1
             except Exception as exc:
                 stats["errors"].append(f"plan[{i}]: {type(exc).__name__}: {exc}")
+        set_setting(conn, "plan_dirty", "1")
         conn.commit()
         log_import(conn, source_label, "bundle", "ok" if not stats["errors"] else "partial", stats)
         conn.commit()

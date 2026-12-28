@@ -108,7 +108,7 @@ def get_wrong_book_stats(conn: sqlite3.Connection, params: dict[str, Any] | None
 
 
 def add_wrong_book(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     from .sessions import _review_due  # lazy import: 避免跨域循环导入
     qid = _safe_int(data.get("question_id"))
     q = conn.execute("SELECT id FROM questions WHERE id=?", (qid,)).fetchone()
@@ -129,12 +129,13 @@ def add_wrong_book(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, 
                 "VALUES(?,?,?,?,0,0,0,?,?,?,?)",
                 (qid, str(data.get("reason") or "手动加入"), str(data.get("note") or ""), "pending", ts, ts, _review_due(), "manual"),
             )
+        mark_plan_dirty(conn)
     sync_plan_progress(conn)
     return {"ok": True}
 
 
 def update_wrong_book(conn: sqlite3.Connection, qid: int, data: dict[str, Any]) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     existing = conn.execute("SELECT * FROM wrong_book WHERE question_id=?", (qid,)).fetchone()
     if not existing:
         raise ApiError("错题记录不存在", 404)
@@ -154,21 +155,23 @@ def update_wrong_book(conn: sqlite3.Connection, qid: int, data: dict[str, Any]) 
         sets = ", ".join(f"{k}=?" for k in fields)
         with transaction(conn):
             conn.execute(f"UPDATE wrong_book SET {sets} WHERE question_id=?", list(fields.values()) + [qid])
+            mark_plan_dirty(conn)
         sync_plan_progress(conn)
     return {"ok": True}
 
 
 def delete_wrong_book(conn: sqlite3.Connection, qid: int) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     with transaction(conn):
         conn.execute("DELETE FROM wrong_book WHERE question_id=?", (qid,))
+        mark_plan_dirty(conn)
     sync_plan_progress(conn)
     return {"ok": True}
 
 
 def remove_correct_wrong_book(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
     """把指定答题会话中答对且仍在错题本里的题目批量移出错题本。"""
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     from .sessions import _session_row  # lazy import: 避免跨域循环导入
     sid = _safe_int(data.get("session_id"))
     if not sid:
@@ -188,6 +191,7 @@ def remove_correct_wrong_book(conn: sqlite3.Connection, data: dict[str, Any]) ->
         marks = ",".join("?" for _ in qids)
         with transaction(conn):
             conn.execute(f"DELETE FROM wrong_book WHERE question_id IN ({marks})", qids)
+            mark_plan_dirty(conn)
         sync_plan_progress(conn)
     return {"ok": True, "removed": len(qids), "removed_question_ids": qids}
 

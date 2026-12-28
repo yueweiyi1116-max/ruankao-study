@@ -117,6 +117,7 @@ def _session_questions(conn: sqlite3.Connection, sid: int) -> list[sqlite3.Row]:
 
 def _sync_wrongbook(conn: sqlite3.Connection, session: sqlite3.Row, question: sqlite3.Row, attempt: dict[str, Any]) -> None:
     """按一次作答结果更新错题本。复习类会话中答对则推进间隔。"""
+    from .plans import mark_plan_dirty  # lazy import: 避免跨域循环导入
     if attempt.get("is_correct") is None:
         return
     sid = session["id"]
@@ -137,6 +138,7 @@ def _sync_wrongbook(conn: sqlite3.Connection, session: sqlite3.Row, question: sq
                 "last_reviewed_at,next_review_at,source,last_review_session_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (qid, "答错自动收录", "", "pending", 0, 1, 0, now, now, now, _review_due(), "auto", sid),
             )
+        mark_plan_dirty(conn)
         return
     if not existing:
         return
@@ -152,6 +154,7 @@ def _sync_wrongbook(conn: sqlite3.Connection, session: sqlite3.Row, question: sq
             "updated_at=?,last_reviewed_at=?,next_review_at=NULL,mastered_at=?,last_review_session_id=? WHERE question_id=?",
             (new_stage, streak, now, now, now, sid, qid),
         )
+        mark_plan_dirty(conn)
     else:
         interval_days = REVIEW_INTERVALS[new_stage - 1]
         next_at = (_now_dt() + timedelta(days=interval_days)).isoformat(timespec="seconds")
@@ -160,6 +163,7 @@ def _sync_wrongbook(conn: sqlite3.Connection, session: sqlite3.Row, question: sq
             "updated_at=?,last_reviewed_at=?,next_review_at=?,mastered_at=NULL,last_review_session_id=? WHERE question_id=?",
             (new_stage, streak, now, now, next_at, sid, qid),
         )
+        mark_plan_dirty(conn)
 
 
 def _recalc_session(conn: sqlite3.Connection, sid: int) -> None:
@@ -694,7 +698,7 @@ def save_answer(conn: sqlite3.Connection, sid: int, data: dict[str, Any]) -> dic
 
 
 def grade_attempt(conn: sqlite3.Connection, sid: int, data: dict[str, Any]) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     session = _session_row(conn, sid)
     if not session:
         raise ApiError("答题记录不存在", 404)
@@ -717,6 +721,7 @@ def grade_attempt(conn: sqlite3.Connection, sid: int, data: dict[str, Any]) -> d
             "UPDATE attempts SET self_score=?,self_comment=?,score=?,is_correct=?,auto_graded=0,graded_at=? WHERE id=?",
             (self_score, comment, self_score, 1 if full else 0, ts, attempt["id"]),
         )
+        mark_plan_dirty(conn)
         _recalc_session(conn, sid)
         if session["status"] == "completed":
             new_attempt = _attempt_dict(conn.execute("SELECT * FROM attempts WHERE id=?", (attempt["id"],)).fetchone())
@@ -728,7 +733,7 @@ def grade_attempt(conn: sqlite3.Connection, sid: int, data: dict[str, Any]) -> d
 
 
 def submit_session(conn: sqlite3.Connection, sid: int) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     session = _session_row(conn, sid)
     if not session:
         raise ApiError("答题记录不存在", 404)
@@ -765,17 +770,19 @@ def submit_session(conn: sqlite3.Connection, sid: int) -> dict[str, Any]:
             attempt = conn.execute("SELECT * FROM attempts WHERE session_id=? AND question_id=?", (sid, q["id"])).fetchone()
             if attempt:
                 _sync_wrongbook(conn, session, q, _attempt_dict(attempt))
+        mark_plan_dirty(conn)
     archive_session(conn, sid, pending=True)
     sync_plan_progress(conn)
     return _session_detail(conn, sid)
 
 
 def delete_session(conn: sqlite3.Connection, sid: int) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     if not _session_row(conn, sid):
         raise ApiError("答题记录不存在", 404)
     with transaction(conn):
         conn.execute("DELETE FROM quiz_sessions WHERE id=?", (sid,))
+        mark_plan_dirty(conn)
     sync_plan_progress(conn)
     return {"ok": True}
 

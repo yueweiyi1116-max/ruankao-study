@@ -102,6 +102,7 @@ def get_question(conn: sqlite3.Connection, qid: int) -> dict[str, Any]:
 
 
 def create_question(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
+    from .plans import mark_plan_dirty  # lazy import: 避免跨域循环导入
     qtype = str(data.get("question_type") or "single")
     if qtype not in {"single", "multiple", "judge", "fill", "short"}:
         raise ApiError("不支持的题型")
@@ -137,10 +138,12 @@ def create_question(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str,
                 json_dumps(data.get("tags") or ["自建"]), float(data.get("score") or 1), 1, 1, ts, ts,
             ),
         )
+        mark_plan_dirty(conn)
     return get_question(conn, cur.lastrowid)
 
 
 def update_question(conn: sqlite3.Connection, qid: int, data: dict[str, Any]) -> dict[str, Any]:
+    from .plans import mark_plan_dirty  # lazy import: 避免跨域循环导入
     row = _get_question_row(conn, qid)
     if not row:
         raise ApiError("题目不存在", 404)
@@ -187,10 +190,12 @@ def update_question(conn: sqlite3.Connection, qid: int, data: dict[str, Any]) ->
     sets = ", ".join(f"{k}=?" for k in fields)
     with transaction(conn):
         conn.execute(f"UPDATE questions SET {sets} WHERE id=?", list(fields.values()) + [qid])
+        mark_plan_dirty(conn)
     return get_question(conn, qid)
 
 
 def delete_question(conn: sqlite3.Connection, qid: int, permanent: bool = False) -> dict[str, Any]:
+    from .plans import mark_plan_dirty  # lazy import: 避免跨域循环导入
     row = _get_question_row(conn, qid)
     if not row:
         raise ApiError("题目不存在", 404)
@@ -199,6 +204,7 @@ def delete_question(conn: sqlite3.Connection, qid: int, permanent: bool = False)
             conn.execute("DELETE FROM questions WHERE id=?", (qid,))
         else:
             conn.execute("UPDATE questions SET active=0,user_modified=1,updated_at=? WHERE id=?", (now_ts(), qid))
+        mark_plan_dirty(conn)
     return {"ok": True}
 
 

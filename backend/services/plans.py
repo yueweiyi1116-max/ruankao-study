@@ -21,9 +21,15 @@ from ..config import (
     APP_VERSION,
     DB_PATH,
 )
-from ..db import connect, json_dumps, json_loads, now_ts, today_str
+from ..db import connect, get_setting, json_dumps, json_loads, now_ts, set_setting, today_str
 
 from .core import ApiError, PHASE_STATUS_LABELS, PLAN_STATUSES, TASK_AUTO_KINDS, TASK_RULE_KINDS, TASK_STATUSES, TASK_TYPE_LABELS, _clamp_float, _parse_date, _safe_int, _today, transaction
+
+
+PLAN_DIRTY_KEY = "plan_dirty"
+PLAN_SYNCED_AT_KEY = "plan_synced_at"
+PLAN_SYNCED_DAY_KEY = "plan_synced_day"
+PLAN_INTERNAL_SETTING_KEYS = frozenset({PLAN_DIRTY_KEY, PLAN_SYNCED_AT_KEY, PLAN_SYNCED_DAY_KEY})
 
 
 def _chapter_hints(title: str) -> list[int]:
@@ -610,14 +616,22 @@ def _task_links(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any]
 
 
 def _task_dict(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any] | None = None,
-               ev: dict[str, Any] | None = None) -> dict[str, Any]:
+               ev: dict[str, Any] | None = None, cache: dict[str, Any] | None = None,
+               light: bool = False) -> dict[str, Any]:
     d = dict(row)
     if "chapter_name" not in d:
         ch = conn.execute("SELECT name FROM chapters WHERE id=?", (d.get("chapter_id"),)).fetchone()
         d["chapter_name"] = ch["name"] if ch else ""
-    rule = rule if rule is not None else _task_rule(conn, row)
-    if ev is None:
-        ev = _evaluate_task_rule(conn, row, rule)
+    cache_key = ("task", d["id"]) if cache is not None else None
+    cached = cache.get(cache_key) if cache_key is not None else None
+    if cached is not None:
+        rule, ev = cached
+    else:
+        rule = rule if rule is not None else _task_rule(conn, row)
+        if ev is None:
+            ev = _evaluate_task_rule(conn, row, rule)
+        if cache_key is not None:
+            cache[cache_key] = (rule, ev)
     d["rule"] = rule
     kind = str(rule.get("kind") or "manual")
     if kind == "manual":
@@ -632,10 +646,16 @@ def _task_dict(conn: sqlite3.Connection, row: sqlite3.Row, rule: dict[str, Any] 
     d["rule_label"] = ev["label"]
     d["progress"] = {"percent": ev["percent"], "met_count": ev["met_count"], "requirement_count": ev["requirement_count"]}
     d["test_info"] = ev.get("test")
-    d["links"] = _task_links(conn, row, rule, ev)
-    d["deliverable"] = _deliverable_for_task(conn, row["id"])
-    d["note"] = ((d["deliverable"] or {}).get("content") or "")
-    d["note_link"] = ((d["deliverable"] or {}).get("link") or "")
+    if light:
+        d["links"] = []
+        d["deliverable"] = None
+        d["note"] = ""
+        d["note_link"] = ""
+    else:
+        d["links"] = _task_links(conn, row, rule, ev)
+        d["deliverable"] = _deliverable_for_task(conn, row["id"])
+        d["note"] = ((d["deliverable"] or {}).get("content") or "")
+        d["note_link"] = ((d["deliverable"] or {}).get("link") or "")
     return d
 
 
@@ -711,10 +731,66 @@ def _backfill_plan_rules(conn: sqlite3.Connection) -> None:
                 changed = True
 
 
+def mark_plan_dirty(conn: sqlite3.Connection) -> None:
+    """标记计划自动判定需要重新同步（写入调用方事务内，随业务写入一起提交）。"""
+    with transaction(conn):
+        set_setting(conn, PLAN_DIRTY_KEY, "1")
+
+
+def _max_plan_source_ts(conn: sqlite3.Connection) -> str:
+    row = conn.execute(
+        "SELECT MAX(v) AS max_ts FROM ("
+        "SELECT MAX(answered_at) AS v FROM attempts "
+        "UNION ALL SELECT MAX(graded_at) FROM attempts "
+        "UNION ALL SELECT MAX(updated_at) FROM wrong_book "
+        "UNION ALL SELECT MAX(notes_completed_at) FROM chapters "
+        "UNION ALL SELECT MAX(created_at) FROM questions "
+        "UNION ALL SELECT MAX(updated_at) FROM questions "
+        "UNION ALL SELECT MAX(created_at) FROM papers "
+        "UNION ALL SELECT MAX(updated_at) FROM papers"
+        ")"
+    ).fetchone()
+    return str(row["max_ts"] or "")
+
+
+def _plan_sync_needed(conn: sqlite3.Connection) -> bool:
+    dirty = str(get_setting(conn, PLAN_DIRTY_KEY, "") or "").strip()
+    if dirty not in ("", "0"):
+        return True
+    synced_at = str(get_setting(conn, PLAN_SYNCED_AT_KEY, "") or "").strip()
+    synced_day = str(get_setting(conn, PLAN_SYNCED_DAY_KEY, "") or "").strip()
+    if not synced_at or synced_day != _today():
+        return True
+    max_ts = _max_plan_source_ts(conn)
+    if not max_ts:
+        return False
+    try:
+        return datetime.fromisoformat(max_ts) > datetime.fromisoformat(synced_at)
+    except (TypeError, ValueError):
+        return True
+
+
+def _mark_plan_synced(conn: sqlite3.Connection) -> None:
+    set_setting(conn, PLAN_SYNCED_AT_KEY, now_ts())
+    set_setting(conn, PLAN_SYNCED_DAY_KEY, _today())
+    set_setting(conn, PLAN_DIRTY_KEY, "0")
+
+
 def sync_plan_progress(conn: sqlite3.Connection, plan_id: int | None = None) -> int:
     """按任务规则自动勾选任务，并刷新阶段状态。无需用户手动维护，可幂等重复调用。"""
-    with transaction(conn):
+    with transaction(conn, immediate=True):
         return _sync_plan_progress_body(conn, plan_id)
+
+
+def sync_plan_progress_if_needed(conn: sqlite3.Connection) -> int:
+    """读路径使用的计划同步守卫：仅在数据源更新或脏标记存在时获取写锁并同步。"""
+    if not _plan_sync_needed(conn):
+        return 0
+    with transaction(conn, immediate=True):
+        # 并发读请求可能都在锁外看到旧标记；进入写事务后重新检查，后到者只读返回。
+        if not _plan_sync_needed(conn):
+            return 0
+        return _sync_plan_progress_body(conn, None)
 
 
 def _sync_plan_progress_body(conn: sqlite3.Connection, plan_id: int | None = None) -> int:
@@ -722,11 +798,13 @@ def _sync_plan_progress_body(conn: sqlite3.Connection, plan_id: int | None = Non
     where = "WHERE plan_id=?" if plan_id is not None else ""
     params: list[Any] = [plan_id] if plan_id is not None else []
     changed = 0
+    cache: dict[str, Any] = {}
     for t in conn.execute(f"SELECT * FROM plan_tasks {where}", params).fetchall():
         rule = _task_rule(conn, t)
         if rule.get("kind") == "manual":
             continue
         ev = _evaluate_task_rule(conn, t, rule)
+        cache[("task", t["id"])] = (rule, ev)
         desired = "completed" if ev["met"] else ("pending" if t["status"] == "completed" else t["status"])
         if desired != t["status"]:
             ts = now_ts()
@@ -747,7 +825,7 @@ def _sync_plan_progress_body(conn: sqlite3.Connection, plan_id: int | None = Non
                 "SELECT t.*, c.name AS chapter_name FROM plan_tasks t LEFT JOIN chapters c ON c.id=t.chapter_id WHERE t.phase_id=?",
                 (ph["id"],),
             ).fetchall()
-            tdicts = [_task_dict(conn, tr) for tr in trows]
+            tdicts = [_task_dict(conn, tr, cache=cache, light=True) for tr in trows]
             summary = _summarize_phase(ph, tdicts)
             new_criteria = json_dumps(summary["criteria"])
             new_completed = (ph["completed_at"] or now_ts()) if summary["gate_met"] else None
@@ -779,6 +857,8 @@ def _sync_plan_progress_body(conn: sqlite3.Connection, plan_id: int | None = Non
             conn.execute("UPDATE study_plans SET status=?, updated_at=? WHERE id=?",
                          (new_plan_status, now_ts(), pl["id"]))
             changed += 1
+    if plan_id is None:
+        _mark_plan_synced(conn)
     return changed
 
 
@@ -802,7 +882,7 @@ def _plan_dict(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
 
 
 def list_plans(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any]:
-    sync_plan_progress(conn)
+    sync_plan_progress_if_needed(conn)
     where = ["1=1"]
     args: list[Any] = []
     if params.get("status"):
@@ -814,7 +894,7 @@ def list_plans(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, An
 
 
 def get_plan(conn: sqlite3.Connection, plan_id: int) -> dict[str, Any]:
-    sync_plan_progress(conn, plan_id)
+    sync_plan_progress_if_needed(conn)
     row = conn.execute("SELECT * FROM study_plans WHERE id=?", (plan_id,)).fetchone()
     if not row:
         raise ApiError("计划不存在", 404)
@@ -853,6 +933,7 @@ def create_plan(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 _insert_task(conn, plan_id, phase_id, task, ti)
         for ti, task in enumerate(data.get("tasks") or [], start=len(data.get("phases") or []) + 1):
             _insert_task(conn, plan_id, _safe_int(task.get("phase_id")) or None, task, ti)
+        mark_plan_dirty(conn)
     return get_plan(conn, plan_id)
 
 
@@ -898,6 +979,7 @@ def update_plan(conn: sqlite3.Connection, plan_id: int, data: dict[str, Any]) ->
         sets = ", ".join(f"{k}=?" for k in fields)
         with transaction(conn):
             conn.execute(f"UPDATE study_plans SET {sets} WHERE id=?", list(fields.values()) + [plan_id])
+            mark_plan_dirty(conn)
     return get_plan(conn, plan_id)
 
 
@@ -905,6 +987,7 @@ def delete_plan(conn: sqlite3.Connection, plan_id: int) -> dict[str, Any]:
     get_plan(conn, plan_id)
     with transaction(conn):
         conn.execute("DELETE FROM study_plans WHERE id=?", (plan_id,))
+        mark_plan_dirty(conn)
     return {"ok": True}
 
 
@@ -916,6 +999,7 @@ def add_task(conn: sqlite3.Connection, plan_id: int, data: dict[str, Any]) -> di
     max_order = conn.execute("SELECT COALESCE(MAX(sort_order),0) m FROM plan_tasks WHERE plan_id=?", (plan_id,)).fetchone()["m"]
     with transaction(conn):
         _insert_task(conn, plan_id, phase_id, data, max_order + 1)
+        mark_plan_dirty(conn)
     return get_plan(conn, plan_id)
 
 
@@ -923,7 +1007,7 @@ def update_task(conn: sqlite3.Connection, task_id: int, data: dict[str, Any]) ->
     row = conn.execute("SELECT * FROM plan_tasks WHERE id=?", (task_id,)).fetchone()
     if not row:
         raise ApiError("任务不存在", 404)
-    sync_plan_progress(conn, row["plan_id"])
+    sync_plan_progress_if_needed(conn)
     row = conn.execute("SELECT * FROM plan_tasks WHERE id=?", (task_id,)).fetchone()
     fields: dict[str, Any] = {}
     for key in ("title", "description", "task_date", "due_date", "task_type", "priority"):
@@ -978,7 +1062,8 @@ def update_task(conn: sqlite3.Connection, task_id: int, data: dict[str, Any]) ->
         sets = ", ".join(f"{k}=?" for k in fields)
         with transaction(conn):
             conn.execute(f"UPDATE plan_tasks SET {sets} WHERE id=?", list(fields.values()) + [task_id])
-    sync_plan_progress(conn, row["plan_id"])
+            mark_plan_dirty(conn)
+    sync_plan_progress(conn)
     return get_task(conn, task_id)
 
 
@@ -988,7 +1073,7 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> dict[str, Any]:
     ).fetchone()
     if not row:
         raise ApiError("任务不存在", 404)
-    sync_plan_progress(conn, row["plan_id"])
+    sync_plan_progress_if_needed(conn)
     row = conn.execute(
         "SELECT t.*, c.name AS chapter_name FROM plan_tasks t LEFT JOIN chapters c ON c.id=t.chapter_id WHERE t.id=?", (task_id,)
     ).fetchone()
@@ -1003,7 +1088,8 @@ def delete_task(conn: sqlite3.Connection, task_id: int) -> dict[str, Any]:
         raise ApiError("任务不存在", 404)
     with transaction(conn):
         conn.execute("DELETE FROM plan_tasks WHERE id=?", (task_id,))
-    sync_plan_progress(conn, row["plan_id"])
+        mark_plan_dirty(conn)
+    sync_plan_progress(conn)
     return {"ok": True}
 
 
@@ -1021,6 +1107,7 @@ def add_phase(conn: sqlite3.Connection, plan_id: int, data: dict[str, Any]) -> d
             "INSERT INTO study_phases(plan_id,uid,name,start_date,end_date,goal,sort_order,status,criteria_json) VALUES(?,?,?,?,?,?,?,?,?)",
             (plan_id, f"phase-user:{uuid.uuid4().hex[:12]}", name, start_date, end_date, str(data.get("goal") or ""), max_order + 1, "pending", criteria),
         )
+        mark_plan_dirty(conn)
     return get_plan(conn, plan_id)
 
 
@@ -1038,7 +1125,8 @@ def update_phase(conn: sqlite3.Connection, phase_id: int, data: dict[str, Any]) 
         sets = ", ".join(f"{k}=?" for k in fields)
         with transaction(conn):
             conn.execute(f"UPDATE study_phases SET {sets} WHERE id=?", list(fields.values()) + [phase_id])
-        sync_plan_progress(conn, row["plan_id"])
+            mark_plan_dirty(conn)
+        sync_plan_progress(conn)
     return get_plan(conn, row["plan_id"])
 
 
@@ -1048,7 +1136,8 @@ def delete_phase(conn: sqlite3.Connection, phase_id: int) -> dict[str, Any]:
         raise ApiError("阶段不存在", 404)
     with transaction(conn):
         conn.execute("DELETE FROM study_phases WHERE id=?", (phase_id,))
-    sync_plan_progress(conn, row["plan_id"])
+        mark_plan_dirty(conn)
+    sync_plan_progress(conn)
     return {"ok": True}
 
 
@@ -1078,7 +1167,8 @@ def save_task_deliverable(conn: sqlite3.Connection, task_id: int, data: dict[str
                 "INSERT INTO task_deliverables(task_id,content,link,created_at,updated_at) VALUES(?,?,?,?,?)",
                 (task_id, content, link, ts, ts),
             )
-    sync_plan_progress(conn, row["plan_id"])
+        mark_plan_dirty(conn)
+    sync_plan_progress(conn)
     return get_task(conn, task_id)
 
 
@@ -1088,7 +1178,7 @@ def start_task_test(conn: sqlite3.Connection, task_id: int, data: dict[str, Any]
     if not row:
         raise ApiError("任务不存在", 404)
     data = data if isinstance(data, dict) else {}
-    sync_plan_progress(conn, row["plan_id"])
+    sync_plan_progress_if_needed(conn)
     row = conn.execute("SELECT * FROM plan_tasks WHERE id=?", (task_id,)).fetchone()
     rule = _task_rule(conn, row)
     if rule.get("kind") not in ("test", "combo"):
@@ -1137,7 +1227,16 @@ __all__ = [
     '_task_dict',
     '_summarize_phase',
     '_backfill_plan_rules',
+    'PLAN_DIRTY_KEY',
+    'PLAN_SYNCED_AT_KEY',
+    'PLAN_SYNCED_DAY_KEY',
+    'PLAN_INTERNAL_SETTING_KEYS',
+    'mark_plan_dirty',
+    '_max_plan_source_ts',
+    '_plan_sync_needed',
+    '_mark_plan_synced',
     'sync_plan_progress',
+    'sync_plan_progress_if_needed',
     '_plan_dict',
     'list_plans',
     'get_plan',

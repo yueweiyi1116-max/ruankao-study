@@ -95,7 +95,28 @@ def _mirror_ai_route(conn: sqlite3.Connection, route: Any) -> None:
 
 def _ai_routes_ready(conn: sqlite3.Connection) -> None:
     """确保多路由表存在，并把旧版单份 settings 配置自动迁移成默认路由。"""
-    with transaction(conn):
+    # 高频读路径（如首页设置、AI 路由列表）只做无锁检查；表结构迁移和
+    # 修复只在实际缺失、字段落后或当前路由失效时进入写事务。
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_routes'"
+    ).fetchone()
+    if table:
+        columns = {
+            r["name"] for r in conn.execute("PRAGMA table_info(ai_routes)").fetchall()
+        }
+        active = conn.execute(
+            "SELECT value FROM settings WHERE key='ai_active_route_id'"
+        ).fetchone()
+        if "thinking_mode" in columns and active is not None:
+            try:
+                active_id = int(active["value"])
+            except (TypeError, ValueError):
+                active_id = 0
+            if active_id > 0 and conn.execute(
+                "SELECT 1 FROM ai_routes WHERE id=?", (active_id,)
+            ).fetchone():
+                return
+    with transaction(conn, immediate=True):
         _ai_routes_ready_body(conn)
 
 
@@ -455,9 +476,12 @@ def delete_ai_route(conn: sqlite3.Connection, route_id: int) -> dict[str, Any]:
 
 
 def get_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    from .plans import PLAN_INTERNAL_SETTING_KEYS  # lazy import: 避免循环导入
     _ai_routes_ready(conn)
     result = {r["key"]: r["value"] for r in conn.execute("SELECT key,value FROM settings").fetchall()}
     result.pop("ai_api_key", None)
+    for key in PLAN_INTERNAL_SETTING_KEYS:
+        result.pop(key, None)
     route = _active_ai_route_row(conn)
     db_key = str(route["api_key"] or "").strip() if "api_key" in route.keys() else ""
     env_base = str(os.environ.get("STUDY_AI_BASE_URL", "") or "").strip()
@@ -600,9 +624,9 @@ def _activity(conn: sqlite3.Connection, days: int = 14) -> list[dict[str, Any]]:
 
 def get_stats(conn: sqlite3.Connection) -> dict[str, Any]:
     from .chapters import list_chapters  # lazy import: 避免跨域循环导入
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import sync_plan_progress_if_needed  # lazy import: 避免跨域循环导入
     from .wrongbook import get_wrong_book_stats  # lazy import: 避免跨域循环导入
-    sync_plan_progress(conn)
+    sync_plan_progress_if_needed(conn)
     chapters = list_chapters(conn)
     totals = conn.execute(
         "SELECT COUNT(*) attempts, COALESCE(SUM(CASE WHEN is_correct=1 THEN 1 ELSE 0 END),0) correct, "
@@ -639,26 +663,27 @@ def get_stats(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def get_dashboard(conn: sqlite3.Connection) -> dict[str, Any]:
-    from .plans import _task_dict, sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import _task_dict, sync_plan_progress_if_needed  # lazy import: 避免跨域循环导入
     from .wrongbook import _due_wrong_count  # lazy import: 避免跨域循环导入
     settings = get_settings(conn)
     today = _today()
-    sync_plan_progress(conn)
+    sync_plan_progress_if_needed(conn)
     stats = get_stats(conn)
+    cache: dict[str, Any] = {}
     today_tasks = [
-        _task_dict(conn, r) for r in conn.execute(
+        _task_dict(conn, r, cache=cache) for r in conn.execute(
             "SELECT t.*, c.name AS chapter_name FROM plan_tasks t LEFT JOIN chapters c ON c.id=t.chapter_id JOIN study_plans p ON p.id=t.plan_id "
             "WHERE t.task_date=? AND p.status='active' ORDER BY t.status='completed', t.priority, t.sort_order", (today,)
         ).fetchall()
     ]
     overdue_tasks = [
-        _task_dict(conn, r) for r in conn.execute(
+        _task_dict(conn, r, cache=cache) for r in conn.execute(
             "SELECT t.*, c.name AS chapter_name FROM plan_tasks t LEFT JOIN chapters c ON c.id=t.chapter_id JOIN study_plans p ON p.id=t.plan_id "
             "WHERE t.task_date<? AND t.status='pending' AND p.status='active' ORDER BY t.task_date DESC LIMIT 8", (today,)
         ).fetchall()
     ]
     upcoming = [
-        _task_dict(conn, r) for r in conn.execute(
+        _task_dict(conn, r, cache=cache) for r in conn.execute(
             "SELECT t.*, c.name AS chapter_name FROM plan_tasks t LEFT JOIN chapters c ON c.id=t.chapter_id JOIN study_plans p ON p.id=t.plan_id "
             "WHERE t.task_date>? AND t.status='pending' AND p.status='active' ORDER BY t.task_date, t.sort_order LIMIT 8", (today,)
         ).fetchall()

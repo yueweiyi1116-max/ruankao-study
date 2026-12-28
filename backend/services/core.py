@@ -67,7 +67,7 @@ _TRANSACTION_STATE: dict[int, dict[str, Any]] = {}
 
 
 @contextlib.contextmanager
-def transaction(conn: sqlite3.Connection):
+def transaction(conn: sqlite3.Connection, immediate: bool = False):
     """共享写事务上下文管理器（支持嵌套）。
 
     用法::
@@ -77,7 +77,8 @@ def transaction(conn: sqlite3.Connection):
             conn.execute(...)
 
     语义：
-    - 最外层：若连接尚未处于事务中则执行 ``BEGIN``；正常退出自动 ``COMMIT``，
+    - 最外层：若连接尚未处于事务中则执行 ``BEGIN``（``immediate=True`` 时执行
+      ``BEGIN IMMEDIATE``，用于计划同步等需要提前获取写锁的串行化场景）；正常退出自动 ``COMMIT``，
       抛出异常（含 BaseException）自动 ``ROLLBACK`` 并原样重抛。
     - 嵌套层：使用 ``SAVEPOINT`` / ``RELEASE SAVEPOINT``；内层异常时回滚到保存点并重抛，
       由外层决定整体提交或回滚。若连接已处于外部事务（例如调用方自行 BEGIN），
@@ -110,7 +111,7 @@ def transaction(conn: sqlite3.Connection):
     state = {"depth": depth, "outer": outer, "savepoint": None}
     _TRANSACTION_STATE[conn_id] = state
     if outer:
-        conn.execute("BEGIN")
+        conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     else:
         sp = f"{TRANSACTION_SAVEPOINT_PREFIX}{depth}"
         conn.execute(f"SAVEPOINT {sp}")

@@ -63,7 +63,7 @@ def list_chapters(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 def set_chapter_notes(conn: sqlite3.Connection, chapter_id: int, data: dict[str, Any]) -> dict[str, Any]:
     """用户自主标记某章笔记完成；随后同步所有计划任务与阶段的自动判定。"""
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     row = conn.execute("SELECT id FROM chapters WHERE id=?", (chapter_id,)).fetchone()
     if not row:
         raise ApiError("章节不存在", 404)
@@ -76,6 +76,7 @@ def set_chapter_notes(conn: sqlite3.Connection, chapter_id: int, data: dict[str,
             "UPDATE chapters SET notes_completed=?, notes_completed_at=? WHERE id=?",
             (1 if completed else 0, now_ts() if completed else None, chapter_id),
         )
+        mark_plan_dirty(conn)
     sync_plan_progress(conn)
     for ch in list_chapters(conn):
         if int(ch["id"]) == int(chapter_id):
@@ -130,7 +131,7 @@ def get_knowledge(conn: sqlite3.Connection, kp_id: int) -> dict[str, Any]:
 
 
 def create_knowledge(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     title = str(data.get("title") or "").strip()
     if not title:
         raise ApiError("知识点标题不能为空")
@@ -145,12 +146,13 @@ def create_knowledge(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str
              str(data.get("summary") or content[:160]), json_dumps(data.get("tags") or ["自建"]),
              str(data.get("importance") or "normal"), "not_started", ts, ts, 1),
         )
+        mark_plan_dirty(conn)
     sync_plan_progress(conn)
     return get_knowledge(conn, cur.lastrowid)
 
 
 def update_knowledge(conn: sqlite3.Connection, kp_id: int, data: dict[str, Any]) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     get_knowledge(conn, kp_id)
     fields: dict[str, Any] = {}
     for key in ("title", "content", "summary", "importance"):
@@ -177,15 +179,17 @@ def update_knowledge(conn: sqlite3.Connection, kp_id: int, data: dict[str, Any])
         sets = ", ".join(f"{k}=?" for k in fields)
         with transaction(conn):
             conn.execute(f"UPDATE knowledge_points SET {sets} WHERE id=?", list(fields.values()) + [kp_id])
+            mark_plan_dirty(conn)
     sync_plan_progress(conn)
     return get_knowledge(conn, kp_id)
 
 
 def delete_knowledge(conn: sqlite3.Connection, kp_id: int) -> dict[str, Any]:
-    from .plans import sync_plan_progress  # lazy import: 避免跨域循环导入
+    from .plans import mark_plan_dirty, sync_plan_progress  # lazy import: 避免跨域循环导入
     get_knowledge(conn, kp_id)
     with transaction(conn):
         conn.execute("UPDATE knowledge_points SET archived=1,user_modified=1,updated_at=? WHERE id=?", (now_ts(), kp_id))
+        mark_plan_dirty(conn)
     sync_plan_progress(conn)
     return {"ok": True}
 
